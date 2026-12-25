@@ -1,0 +1,1 @@
+@media(min-width:680px)and (max-height:520px){.practice-panel[data-quiz=true]{max-width:770px;padding:12px 16px}.practice-panel[data-quiz=true]>header{margin-bottom:6px}.deduction-quiz{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:20px}.deduction-quiz button:disabled{width:min(6vw,42px)!important}}
