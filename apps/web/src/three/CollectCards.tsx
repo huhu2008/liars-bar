@@ -15,8 +15,10 @@ export function CollectCards({
   cards,
   round,
   pilePosition,
+  back,
 }: {
   cards: Card[];
+  back?: THREE.Texture;
   /** 轮次变化时重放动画 */
   round: number;
   pilePosition: [number, number, number];
@@ -68,7 +70,7 @@ export function CollectCards({
       {cards.map((card, i) => (
         <group key={`${round}-${card.id}-${i}`} position={slots[i]}>
           {/* 延续刚刚翻开的正面，收牌途中保持同一张牌的图案。 */}
-          <Card3D card={card} faceUp position={[0, 0, 0]} />
+          <Card3D card={card} backTexture={back} faceUp position={[0, 0, 0]} />
         </group>
       ))}
     </group>

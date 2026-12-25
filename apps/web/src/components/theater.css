@@ -1,0 +1,128 @@
+/* 演法和出牌共享右下角的操作区，手机不改变原出牌按钮和计时环的位置。 */
+.theater-choice {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  right: 0;
+  width: 100%;
+  padding: 4px;
+  border: 1px solid #ad793c80;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #26160bf7, #100905fa);
+  box-shadow: inset 0 0 0 2px #1b0e0880, 0 3px 16px #0006;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr) 1.52fr 1fr;
+  gap: 2px;
+  pointer-events: auto;
+}
+.theater-choice button {
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #edd5ad;
+  font-size: 12px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.theater-choice button:hover { background-color: #efb4571e; }
+.theater-choice button:focus-visible { outline: 2px solid #f7da99; outline-offset: 1px; }
+.theater-choice button[aria-pressed="true"] {
+  background: linear-gradient(#edc475, #ae712e);
+  color: #231202;
+  border-color: #efc278;
+  font-weight: 700;
+  box-shadow: inset 0 1px #fff4;
+}
+/* 低于菜单和结算遮罩，整层不参与点击命中。 */
+.theater-story {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+  color: #fbead2;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.theater-event,
+.theater-line {
+  position: absolute;
+  background: #100905eb;
+  border: 1px solid #96602eaa;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px #0004;
+  text-shadow: 0 1px 2px #100703;
+}
+.theater-event {
+  top: max(76px, calc(env(safe-area-inset-top) + 73px));
+  left: 16px;
+  padding: 7px 11px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #e6cba2;
+  font-size: 12px;
+}
+.theater-event b {color: #f5c26d; border-right: 1px solid #946d4380; padding-right: 9px}
+.theater-event[data-theater-event="blackout"] b {color: #c5dbf4}
+.theater-event[data-theater-event="cheer"] b {color: #f5a47d}
+.theater-line {
+  top: max(68px, calc(env(safe-area-inset-top) + 62px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(36vw, 460px);
+  padding: 7px 15px;
+  text-align: center;
+  text-wrap: balance;
+}
+/* 手机和窄平板给回合提示留一行，回应时用同一位置轮换字幕。 */
+@media (max-width: 1023px) {
+  .theater-event, .theater-line {
+    top: max(106px, calc(env(safe-area-inset-top) + 100px));
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 16px);
+    width: max-content;
+    font-size: 12px;
+    padding: 5px 9px;
+  }
+  .theater-story:has(.theater-line) .theater-event {display: none}
+}
+@media (max-width: 639px) {
+  .theater-choice {right: 6px; width: calc(100% - 12px)}
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .theater-event, .theater-line {
+    left: 10px;
+    top: max(70px, calc(env(safe-area-inset-top) + 65px));
+    transform: none;
+    font-size: 11px;
+    max-width: 34vw;
+  }
+  .theater-event b {flex-shrink: 0}
+  .theater-choice button {min-height: 34px; font-size: 11px}
+}
+/* 矮竖屏减少栏内留白，保留撤回键并把演法移到最下方牌角之外。 */
+@media (max-width: 639px) and (max-height: 700px) and (orientation: portrait) {
+  [data-mhud="actions"]:has(.theater-choice) {
+    gap: 0;
+    padding-top: 0;
+    padding-bottom: max(4px, env(safe-area-inset-bottom));
+  }
+  [data-mhud="actions"]:has(.theater-choice) > .order-first {min-height: 25px}
+  [data-mhud="actions"]:has(.theater-choice) > .order-first button {padding-block: 4px}
+  .theater-choice {bottom: 100%; padding: 2px}
+  .theater-choice button {min-height: 34px}
+}
+/* 矮横屏在两组工具栏之间展示事件，留出下方角色名牌。 */
+@media (min-width: 640px) and (max-height: 500px) and (orientation: landscape) {
+  .theater-event, .theater-line {
+    top: max(14px, env(safe-area-inset-top));
+    left: 49%;
+    max-width: min(44vw, calc(100% - 510px));
+    transform: translateX(-50%);
+    text-wrap: balance;
+  }
+  /* 小横屏保留牌扇右侧余量，不能让最左端按钮盖到手牌。 */
+  .theater-choice {width: min(100%, 49vw)}
+}

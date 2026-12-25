@@ -46,9 +46,9 @@ async function activate(tab, table, hidden) {
 }
 
 /** 切换触屏视口，检查 canvas 物理像素尺寸及当前渲染确实更新。 */
-async function rotate(page, cdp, width, height, expected) {
+async function rotate(page, cdp, width, height, expected, deviceScaleFactor = 3) {
   const before = await countClears(page);
-  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: true });
   await page.waitForFunction(target => {
     const canvas = document.querySelector('canvas');
     return canvas && Math.abs(canvas.width / canvas.clientWidth - target) < .01;
@@ -88,10 +88,14 @@ try {
   await page.waitForFunction(() => window.tableClears.get(document.querySelector('canvas')) > 30);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await checkStill(page, '设置');
-  await rotate(page, cdp, 390, 844, 1.2);
+  await rotate(page, cdp, 390, 844, 1.8);
   await checkStill(page, '竖屏暂停');
-  await rotate(page, cdp, 844, 390, 1.8);
+  await rotate(page, cdp, 844, 390, 2);
   await checkStill(page, '横屏暂停');
+  // 固定视口，只改变屏幕像素密度，覆盖跨屏拖动和系统缩放。
+  await rotate(page, cdp, 844, 390, 1.25, 1.25);
+  await rotate(page, cdp, 844, 390, 2);
+  await checkStill(page, '切换像素密度后暂停');
   await activate(other, page, true);
   await activate(page, page, false);
   await checkStill(page, '切回仍开着设置的游戏');
@@ -104,7 +108,7 @@ try {
   const resumed = await countClears(page);
   await page.waitForFunction(old => window.tableClears.get(document.querySelector('canvas')) > old + 8, resumed);
   // 恢复后再旋回竖屏，覆盖暂停和正常播放两种尺寸变更入口。
-  await rotate(page, cdp, 390, 844, 1.2);
+  await rotate(page, cdp, 390, 844, 1.8);
   assert.deepEqual(errors, []);
   console.log('恢复后持续绘制，无页面异常');
 } finally {

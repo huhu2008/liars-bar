@@ -1,3 +1,4 @@
+import { CardDust, CardTableShadow, useCardLanding } from './CardLanding';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { Card } from '@liars/engine';
 import { useLayoutEffect, useRef } from 'react';
@@ -43,25 +44,30 @@ export function SelfPlayedCard({ card, pose, target, back, fanOffset }: {
     flight.current = { position: group.position.clone(), rotation: group.quaternion.clone(), lateral };
   }, [pose, x, y, z, camera, fanOffset]);
 
+  const { landed, rebound } = useCardLanding();
   useFrame(({ clock }) => {
     const g = ref.current, from = flight.current;
     if (!g || !from) return;
     from.started ??= clock.elapsedTime;
     const p = THREE.MathUtils.clamp((clock.elapsedTime - from.started) * SPEED / .66, 0, 1);
-    const t = THREE.MathUtils.smoothstep(p, .16, 1);
+    // 离手即向桌心送出，保留初速度并在接近落点时减速，避免先原地升高。
+    const t = p * (1 + p * (1 - p));
     // 先横向打开原本叠在扇面上的牌，再翻面落桌，避免多张牌从彼此中间穿过。
-    const spread = THREE.MathUtils.smoothstep(p, 0, .24) * (1 - t);
-    const turn = THREE.MathUtils.smoothstep(p, .24, .91);
+    const spread = THREE.MathUtils.smoothstep(p, 0, .16) * (1 - t);
+    const turn = THREE.MathUtils.smoothstep(p, .16, .87);
     g.quaternion.slerpQuaternions(from.rotation, FACE_DOWN, turn);
     g.position.set(THREE.MathUtils.lerp(from.position.x, x, t), THREE.MathUtils.lerp(from.position.y, y, t)
-      + Math.sin(Math.PI * p) * .32, THREE.MathUtils.lerp(from.position.z, z, t)).addScaledVector(from.lateral, spread);
+      + 4 * p * (1 - p) * .195, THREE.MathUtils.lerp(from.position.z, z, t)).addScaledVector(from.lateral, spread);
 
     // 倾斜中的牌角低于牌心；按当前旋转后的盒体实际半高给桌面留出间隙。
     g.position.y = Math.max(g.position.y, CARD_SURFACE_Y + cardHalfHeight(g.quaternion, 1));
-    if (p === 1) flight.current = null;
+    if (p === 1) {
+      g.position.y += rebound(clock.elapsedTime);
+      if (landed.current !== null && (clock.elapsedTime-landed.current) * SPEED >= .12) flight.current = null;
+    }
   });
 
-  return <group ref={ref} name="SelfPlayedCard" userData={{ cardId: card.id }}>
+  return <><group ref={ref} name="SelfPlayedCard" userData={{ cardId: card.id }}>
     <Card3D card={card} faceUp position={[0, 0, 0]} backTexture={back} />
-  </group>;
+  </group>{target && <CardTableShadow source={ref} />}{target && <CardDust target={target} landed={landed} />}</>;
 }

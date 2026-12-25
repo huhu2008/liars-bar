@@ -112,7 +112,7 @@ export function audioGroupCount(): number {
 }
 
 /** 语音文件的实际总数（生成时统计，改台词后要同步这个数） */
-export const VOICE_FILE_COUNT = 494;
+export const VOICE_FILE_COUNT = 747;
 
 /** 所有音效路径（预加载用） */
 export function allSfxPaths(): string[] {

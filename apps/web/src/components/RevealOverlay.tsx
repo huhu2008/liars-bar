@@ -1,20 +1,53 @@
+import { specialMode, specialRecord, MODES, localWeek, ladderLevel, readLadder } from '../data/modes';
+import { LEVELS } from '../data/matchSetup';
+import { VictoryCoins } from './TableDrama';
+import { Journey } from './Journey';
+import { ContractProgress } from './ContractProgress';
+import { SeriesScore } from './SeriesScore';
+import { MatchReview } from './MatchReview';
 import { clearGameTimeout, gameNow, setGameTimeout } from '../gameClock';
 import type { PlayerView } from '@liars/engine';
 import { asset } from '../data/assetPath';
+import {UndergroundResult} from './Underground';
 import { firstMismatch } from '../data/challengeReveal';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CardFace } from './Cards';
 import { aggregateStats } from '@liars/engine';
 import { awaitingSpectatorChoice, useGame } from '../store';
 
+/** 用与自动继续相同的游戏时钟，展开复盘或切后台时进度条也冻结。 */
+function ContinueProgress({ start }: { start: number }) {
+  const bar = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    /** 仅在结算可见的两秒内刷新，避免触发整桌重绘。 */
+    function paint() {
+      const t = Math.max(0, Math.min(1, (gameNow() - start) / 2200));
+      if (bar.current) bar.current.style.transform = 'scaleX(' + t + ')';
+      if (t < 1) frame = requestAnimationFrame(paint);
+    }
+    paint();
+    return () => cancelAnimationFrame(frame);
+  }, [start]);
+  return <span ref={bar} className="pointer-events-none absolute inset-0 origin-left bg-brass-500/25" />;
+}
+
+/** 结算面板显示已公开的判定和后续操作。 */
 export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?: boolean }) {
+  const journey = useGame(s=>s.matchConfig.journey);
+  const config = useGame(s=>s.matchConfig);
+  const special = specialMode(config.mode) ? specialRecord(config.mode,config.week) : null;
+  const ladderMode = useGame(s => s.matchConfig.mode === 'ladder');
+  const ladder = ladderMode ? readLadder() : null;
   const records = useGame((s) => s.records);
   const stats = aggregateStats(records);
   const nextRound = useGame((s) => s.nextRound);
   const restart = useGame((s) => s.restart);
+  const rematch = useGame(s => s.rematch);
+  const daily = useGame(s => s.matchConfig.daily);
   const reveal = view.lastReveal;
-  const mismatch = reveal ? firstMismatch(reveal.cards, view.targetRank) : -1;
+  const mismatch = reveal ? firstMismatch(reveal.cards, view.targetRank,view) : -1;
   const reducedMotion = useReducedMotion();
   const inReveal = ready && (view.phase === 'round_end' || view.phase === 'game_end') && !!reveal;
 
@@ -51,6 +84,7 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
           animate={{ opacity: 1 }}
           exit={{ opacity: reducedMotion ? 1 : 0 }}
         >
+          {view.phase === 'game_end' && view.winnerSeat !== null && <VictoryCoins />}
           <motion.div
             className="panel-art relative max-h-[calc(100dvh-1rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-brass-500/40 p-4 shadow-[0_0_60px_rgba(0,0,0,0.8)] sm:max-h-[92dvh] sm:p-6"
             style={{
@@ -91,6 +125,7 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
               {(() => {
                 const claimed = reveal.cards.length;
                 const actual = reveal.cards.map(card => card.rank === 'JOKER' ? '赖子' : card.rank).join('、');
+                if(view.night)return <>翻开 {actual}。{view.night.event==='death'?'本轮赖子失效。':view.night.secondRank?'本轮 '+view.targetRank+' 和 '+view.night.secondRank+' 都算真牌。':''}{reveal.devilId?'恶魔牌生效。':''}</>;
                 if (reveal.truthful) {
                   return <>声明属实。{reveal.cards.some(card => card.rank === 'JOKER')
                     ? <>翻开的是 {actual}，赖子可以当作 {view.targetRank}。</>
@@ -111,7 +146,7 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
               {view.seats.map((s) => (
                 <span key={s.seat} className={s.alive ? 'text-amber-100/60' : 'text-amber-100/25 line-through'}>
                   {s.name}
-                  <b className="ml-1 font-medium text-brass-400">{s.cardCount}</b>
+                  <b className="ml-1 font-medium text-brass-400">{s.cardCount<0?'？':s.cardCount}</b>
                 </span>
               ))}
             </div>
@@ -121,7 +156,7 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
               <span className="rounded bg-brass-500/20 px-2 py-0.5 font-bold text-brass-400">
                 {view.targetRank}
               </span>
-              <span className="text-amber-200/60">受罚</span>
+              <span className="text-amber-200/60">{reveal.shielded?'免罚':reveal.doubled?'双倍风险 '+reveal.bullets+'/6':'受罚'}</span>
               <span className="font-medium text-amber-50">{nameOf(reveal.punishedSeat)}</span>
             </div>
 
@@ -132,17 +167,24 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
                   : 'border-emerald-800/50 bg-emerald-950/30 text-emerald-200'
               }`}
             >
-              {reveal.died ? (
+              {reveal.shielded?'免罚生效 · 本次不承担开枪风险':reveal.died ? (
                 <>
                   第 {reveal.chamber + 1} 号弹仓有子弹 —— {nameOf(reveal.punishedSeat)} 出局
                 </>
               ) : (
                 <>
-                  空枪！活下来了，弹仓里现在 {Math.min(6, reveal.bullets + 1)} / 6 发
+                  空枪！活下来了，弹仓里现在 {view.bullets} / 6 发
                 </>
               )}
             </div>
 
+            {ladder && (view.phase === 'game_end' || !view.me.alive) &&
+              <p className="mb-3 text-center text-sm text-brass-400">挑战 {ladder.wins} 连胜 · 最佳 {ladder.best} · 下局{LEVELS[ladderLevel()]}</p>}
+            {special && config.mode && (view.phase === 'game_end' || !view.me.alive) &&
+              <p className="mb-3 text-center text-sm text-brass-400">{MODES[config.mode]} · {config.mode==='weekly' && config.week!==localWeek() ? '上周旧局，本周重新计分' : special.wins+' 连胜 · 最佳 '+special.best}</p>}
+            <Journey view={view} receipt />
+            <ContractProgress view={view} receipt />
+            <MatchReview view={view} />
             {/* 跨局战绩：让「再来一局」有累积感 */}
             {stats.matches > 0 && (
               <div className="mb-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-amber-100/45">
@@ -166,17 +208,20 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
               </div>
             )}
 
-            {view.phase === 'game_end' ? (
-              <div className="flex flex-col items-center gap-3">
-                <div className="text-center font-display text-xl text-brass-400">
-                  {view.winnerSeat !== null ? `${nameOf(view.winnerSeat)} 活着离开了酒馆` : '酒馆空了'}
-                </div>
-                <button type="button" className="btn-brass w-full" onClick={restart}>
-                  再来一局
-                </button>
+            {view.phase === 'game_end' && (
+              <div className="mb-3 text-center font-display text-xl text-brass-400">
+                {view.winnerSeat !== null ? `${nameOf(view.winnerSeat)} 活着离开了酒馆` : '酒馆空了'}
+              </div>
+            )}
+            {(view.phase === 'game_end' || awaitingSpectatorChoice(view)) && <SeriesScore view={view} settlement />}
+            {config.run&&view.phase==='game_end'?<UndergroundResult/>:view.phase === 'game_end' ? (
+              <div className={daily || journey || special ? '' : 'grid grid-cols-2 gap-3'}>
+                {!daily && !journey && !config.run && !special && <button type="button" className="btn-ghost" onClick={rematch}>原班再战</button>}
+                <button type="button" className="btn-brass w-full" onClick={restart}>{config.mode==='duelSeries' ? '迎战下一位' : journey || special ? '继续挑战' : '再来一局'}</button>
               </div>
             ) : awaitingSpectatorChoice(view) ? (
               <div className="grid grid-cols-2 gap-3">
+                {!daily && !journey && !config.run && !special && <button type="button" className="btn-ghost col-span-2" onClick={rematch}>原班再战</button>}
                 <button type="button" className="btn-ghost" onClick={nextRound}>继续观战</button>
                 <button type="button" className="btn-brass" onClick={restart}>再开一桌</button>
               </div>
@@ -187,12 +232,7 @@ export function RevealOverlay({ view, ready = true }: { view: PlayerView; ready?
                 onClick={nextRound}
               >
                 {/* 自动继续的倒计时：2.2 秒后自己进下一轮，让人知道在等什么 */}
-                {!reducedMotion && <motion.span
-                  className="pointer-events-none absolute inset-y-0 left-0 bg-brass-500/25"
-                  initial={{ width: '0%' }}
-                  animate={{ width: '100%' }}
-                  transition={{ duration: 2.2, ease: 'linear' }}
-                />}
+                {!reducedMotion && revealAt !== null && <ContinueProgress start={revealAt} />}
                 <span className="relative">继续下一轮</span>
               </button>
             )}

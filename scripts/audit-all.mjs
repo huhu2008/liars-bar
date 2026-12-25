@@ -26,9 +26,13 @@ async function freshPage() {
   const { p, ctx, net } = await freshPage();
   await p.goto(BASE + '/', { waitUntil: 'networkidle' });
   await p.waitForTimeout(2000);
-  const cards = await p.evaluate(() =>
-    ['狐','鸦','猪','猫','法','浪'].filter(g => document.body.innerText.includes(g)));
-  cards.length === 6 ? ok('选角页六角色', cards.join('')) : bad('选角页六角色', `只找到 ${cards.length}`);
+  // 按角色全名检测（卡片显示的是立绘，不再有单字 glyph）
+  const NAMES = ['狡狐·维克斯','鸦先生','屠夫·大壮','小猫·米拉','老法师·奥登','浪人·希拉'];
+  const cards = await p.evaluate((names) =>
+    names.filter(n => document.body.innerText.includes(n)), NAMES);
+  cards.length === 6
+    ? ok('选角页六角色', `${cards.length} 个`)
+    : bad('选角页六角色', `只找到 ${cards.length}: ${cards.join(',')}`);
 
   const names = [['狐', /狐.*狡狐/], ['鸦', /鸦.*鸦先生/], ['猪', /猪.*屠夫/], ['猫', /猫.*小猫/], ['法', /法.*法师/], ['浪', /浪.*浪人/]];
   for (const [label, sel] of names) {

@@ -45,7 +45,7 @@ export function SeatPanel({
         )}
       </div>
 
-      <div className="text-[11px] text-amber-200/45">{seat.cardCount} 张</div>
+      <div className="text-[11px] text-amber-200/45">{seat.cardCount<0?'？':seat.cardCount} 张</div>
 
       {pending && (
         <span className="absolute -bottom-2 rounded-full bg-brass-500 px-2 py-0.5 text-[10px] font-medium text-[#201207]">

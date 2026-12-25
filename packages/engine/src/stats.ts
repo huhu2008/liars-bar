@@ -113,10 +113,10 @@ export function buildMatchRecord(state: GameState, humanSeat: number): MatchReco
     if (entry.kind !== 'reveal') continue;
     // 只有「别人」的谎才算被骗；自己被抓属于 timesCaught
     if (entry.seat === seat) continue;
-    const target = targetRanks.get(entry.round);
+    const target = entry.targetRank ?? targetRanks.get(entry.round);
     if (!target || !entry.cards || entry.cards.length === 0) continue;
-    // 与 reducer 的判定一致：赖子可以当目标点数，所以它不算撒谎
-    const lied = entry.cards.some((c) => c.rank !== target && c.rank !== JOKER_RANK);
+    // 特殊桌以已公布的判词为准，经典桌和旧档仍以目标和赖子还原。
+    const lied = entry.truthful!==undefined ? !entry.truthful : entry.cards.some((c) => c.rank !== target && c.rank !== JOKER_RANK);
     if (lied) liedRanks[target] = (liedRanks[target] ?? 0) + 1;
   }
 

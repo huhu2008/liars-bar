@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { applyCommand, createGame, project } from '@liars/engine';
 import { CardBack, CardFace, RankBadge } from './Cards';
+import { DeductionQuiz } from './DeductionQuiz';
 import { ModalDialog } from './ModalDialog';
 
 /** 固定种子按正式规则发牌：目标 Q，玩家持 K，鸦先生持有一张王牌。 */
@@ -10,6 +11,7 @@ function dealPractice() {
 
 /** 练习桌只持有本组件的牌局；退出、重新发牌和揭牌均不触发正式对局调度。 */
 export function PracticeTable({ onClose }: { onClose: () => void }) {
+  const [quiz, setQuiz] = useState(false);
   const [game, setGame] = useState(dealPractice);
   const [selected, setSelected] = useState<string | null>(null);
   const view = project(game, 0);
@@ -44,11 +46,16 @@ export function PracticeTable({ onClose }: { onClose: () => void }) {
 
   return (
     <ModalDialog label="两分钟练习桌" onClose={onClose} className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/85 p-3 backdrop-blur-sm">
-      <section className="w-full max-w-md rounded-xl border border-brass-500/40 bg-[#19100c] p-4 text-amber-100 shadow-2xl sm:p-6">
+      <section data-quiz={quiz} className="practice-panel w-full max-w-md rounded-xl border border-brass-500/40 bg-[#19100c] p-4 text-amber-100 shadow-2xl sm:p-6">
         <header className="mb-4 flex items-center justify-between">
           <h2 className="font-display text-xl text-brass-300">两分钟练习桌</h2>
           <button type="button" className="rounded border border-amber-900 px-3 py-2 text-xs" onClick={onClose}>退出练习</button>
         </header>
+        <div className="mb-3 grid grid-cols-2 gap-2 text-sm">
+          <button type="button" aria-pressed={!quiz} onClick={() => setQuiz(false)} className="rounded-md border border-brass-500/30 py-2 aria-pressed:bg-brass-500/20 aria-pressed:text-brass-300">出牌与质疑</button>
+          <button type="button" aria-pressed={quiz} onClick={() => setQuiz(true)} className="rounded-md border border-brass-500/30 py-2 aria-pressed:bg-brass-500/20 aria-pressed:text-brass-300">残局推理</button>
+        </div>
+        {quiz ? <DeductionQuiz /> : <>
         <div className="flex items-center gap-2 border-b border-brass-500/20 pb-3 text-sm">
           本轮声明点数 <RankBadge rank={rank} />
         </div>
@@ -89,6 +96,7 @@ export function PracticeTable({ onClose }: { onClose: () => void }) {
         ) : (
           <button type="button" className="btn-brass w-full py-2 disabled:opacity-40" disabled={!selectedCard} onClick={bluff}>出牌，声称是 {rank}</button>
         )}
+        </>}
       </section>
     </ModalDialog>
   );

@@ -1,3 +1,6 @@
+import { applyNight, initNight, isNightTruth, nightAccepted, nightMinimum, nightPenalty,
+  nightPlayed, nightView, startNightRound, type NightOptions } from './night';
+import { publicAct } from './theater';
 import { createDeck, DECK_SIZE } from './cards';
 import { Rng } from './rng';
 import {
@@ -10,10 +13,10 @@ import {
   type LogEntry,
   type LogKind,
   type Player,
+  type PublicResponse,
   type Rank,
   TABLE_RANKS,
   type TableRank,
-  JOKER_RANK,
 } from './types';
 
 export const HAND_SIZE = 5;
@@ -28,6 +31,7 @@ export interface CreateOptions {
   names: string[];
   seed?: number;
   botSeats?: number[];
+  night?: NightOptions;
 }
 
 /* ------------------------------------------------------------------ */
@@ -43,13 +47,24 @@ function alivePlayers(state: GameState): Player[] {
   return state.players.filter((p) => p.alive);
 }
 
-function nextAliveSeat(state: GameState, from: number): number {
+/** 下一个仍可行动的座位，供轮转与 AI 共用同一套淘汰判断。 */
+export function nextAliveSeat(state: GameState, from: number): number {
   const n = state.players.length;
   for (let i = 1; i <= n; i += 1) {
     const seat = (from + i) % n;
     if (state.players[seat]?.alive) return seat;
   }
   return from;
+}
+
+/** 仅在合法应答已确定时写入，尚未揭晓的牌只记录“放过”。 */
+function rememberResponse(state: GameState, responderSeat: number, outcome: PublicResponse['outcome']): void {
+  const pending = state.pendingPlay;
+  if (!pending) return;
+  if(outcome==='accepted')nightAccepted(state);
+  (state.responseHistory ??= []).push({
+    playSeat: pending.seat, responderSeat, count: pending.claimCount, outcome, ...publicAct(pending),
+  });
 }
 
 function draw(state: GameState, rng: Rng): Card | null {
@@ -99,11 +114,13 @@ function startRound(state: GameState, events: GameEvent[]): void {
   // 牌确实不够时全场一起少发，而不是「先轮到的座位发满、后面的座位饿着」，
   // 这样任何异常回收都不会让某个座位一开局就没牌。
   const available = state.deck.length + state.discard.length;
+  // 四人特殊桌保留四张备用牌供酒保和换牌；其余牌桌维持原发牌量。
+  const requested=state.night&&alive.length===4?4:HAND_SIZE;
   const handSize = Math.min(
-    HAND_SIZE,
+    requested,
     Math.max(0, Math.floor(available / Math.max(1, alive.length))),
   );
-  if (handSize < HAND_SIZE) {
+  if (handSize < requested) {
     log(state, 'deal', `这一轮牌不够，每人只发 ${handSize} 张`);
   }
 
@@ -130,6 +147,7 @@ function startRound(state: GameState, events: GameEvent[]): void {
   state.turnSeat = starter.seat;
   state.rng = rng.state;
 
+  startNightRound(state);
   log(state, 'round', `第 ${state.round} 轮开始 · 目标点数 ${state.targetRank}`);
   events.push({
     t: 'ROUND_START',
@@ -167,6 +185,7 @@ export function createGame(options: CreateOptions): GameState {
   const deck = rng.shuffle(createDeck());
 
   const state: GameState = {
+    ...(options.night?{night:initNight(options.night,players.length,seed)}:{}),
     seed,
     rng: rng.state,
     round: 0,
@@ -184,6 +203,7 @@ export function createGame(options: CreateOptions): GameState {
     roundWinnerSeat: null,
     liesBySeat: [],
     correctChallenges: [],
+    responseHistory: [],
     publicCards: [],
     log: [],
     seq: 0,
@@ -207,6 +227,12 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
     return fail('GAME_OVER');
   }
 
+  // 购买、施放天赋和暗注只改变本次行动的上下文，不能替代正常出牌。
+  if(command.t==='NIGHT'){
+    const error=applyNight(state,command);
+    return error?fail(error):{state,events};
+  }
+
   if (command.t === 'PLAY') {
     if (state.phase !== 'turn') return fail('BAD_PHASE');
 
@@ -219,6 +245,8 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
       if (state.turnSeat !== command.seat) return fail('NOT_YOUR_TURN');
       const winner = state.roundWinnerSeat;
       state.phase = 'round_end';
+      // 最后一手被放过也算一次应答，但不能从赢下本轮推断那手牌为真。
+      rememberResponse(state, command.seat, 'accepted');
       // 桌上那手牌要回收，直接置空会凭空少几张
       if (state.pendingPlay) {
         state.discard.push(...state.pendingPlay.cards);
@@ -238,7 +266,7 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
     if (state.turnSeat !== command.seat) return fail('NOT_YOUR_TURN');
 
     const ids = command.cardIds ?? [];
-    if (ids.length < MIN_PLAY || ids.length > MAX_PLAY) return fail('BAD_CARD_COUNT');
+    if (ids.length < nightMinimum(state,command.seat) || ids.length > MAX_PLAY) return fail('BAD_CARD_COUNT');
     if (new Set(ids).size !== ids.length) return fail('DUPLICATE_CARD');
 
     const cards: Card[] = [];
@@ -254,18 +282,23 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
 
     // 声明点数固定为本轮目标点数，不做自由声明（规则简化，见 README）
     const claim = state.targetRank as Rank;
+    rememberResponse(state, command.seat, 'accepted');
     // 上一手没被质疑就被新手覆盖 —— 那些牌要进弃牌堆，
     // 否则每出一次牌就凭空少几张（牌堆会越打越薄）
     if (state.pendingPlay) {
       state.discard.push(...state.pendingPlay.cards);
     }
-    state.pendingPlay = { seat: command.seat, cards, claimCount: cards.length };
+    // 只有成功打出的这一手才附带演法，放过末牌和非法命令都不会产生新信号。
+    const signal = publicAct(command);
+    state.pendingPlay = { seat: command.seat, cards, claimCount: cards.length, ...signal };
     state.turnSeat = nextAliveSeat(state, command.seat);
 
-    log(state, 'play', `${player.name} 打出 ${cards.length} 张，声明全是 ${claim}`, {
-      seat: player.seat,
+    nightPlayed(state,command.seat,cards.length);
+    const declared=state.night?.secondRank?claim+' 或 '+state.night.secondRank:claim;
+    log(state, 'play', `${player.name} 打出 ${cards.length} 张，声明全是 ${declared}`, {
+      seat: player.seat, ...signal,
     });
-    events.push({ t: 'PLAYED', seat: player.seat, count: cards.length, claim });
+    events.push({ t: 'PLAYED', seat: player.seat, count: cards.length, claim, ...signal });
 
     // 官方规则：手牌出完的人成为本轮赢家（下家还能质疑，这里先标记出来，
     // 交给质疑逻辑处理；没人质疑就按赢家结算）
@@ -318,10 +351,10 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
     const challenger = state.players[command.seat] as Player;
     const player = state.players[pending.seat] as Player;
 
-    // 官方规则：赖子可以当作 Table 牌，所以有它就算说真话
-    const truthful = pending.cards.every(
-      (c) => c.rank === state.targetRank || c.rank === JOKER_RANK,
-    );
+    // 天赋必须随本次质疑原子提交，避免先消耗次数再改变主意。
+    if(command.allIn&&!nightView(state,command.seat)?.canAllIn)return fail('ALL_IN_UNAVAILABLE');
+    const truthful=pending.cards.every(c=>isNightTruth(state,c,pending.seat));
+    const penalty=nightPenalty(state,command.seat,truthful,!!command.allIn);
     // 被抓到就累计「前科」，AI 之后会更愿意抓同一个人
     if (!truthful) {
       state.liesBySeat[pending.seat] = (state.liesBySeat[pending.seat] ?? 0) + 1;
@@ -334,6 +367,7 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
     state.discard.push(...pending.cards);
     // 翻开的牌是本轮唯一合法的「已见牌」，同时进弃牌堆参与重洗
     state.publicCards.push(...pending.cards);
+    rememberResponse(state, command.seat, truthful ? 'truth' : 'bluff');
     state.pendingPlay = null;
 
     log(state, 'challenge', `${challenger.name} 质疑 ${player.name}`, { seat: challenger.seat });
@@ -349,24 +383,29 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
       state,
       'reveal',
       truthful ? `${player.name} 说的是真的` : `${player.name} 撒谎了`,
-      { cards: pending.cards, seat: player.seat },
+      { cards: pending.cards, seat: player.seat, ...(state.night?{truthful,targetRank:state.targetRank!}:{}) },
     );
 
     const rng = new Rng(state.rng);
     const chamber = rng.int(CHAMBERS);
     state.rng = rng.state;
-    const bulletsBefore = state.bullets;
+    const bulletsBefore = penalty.bullets;
     const died = chamber < bulletsBefore;
 
     if (died) {
       punished.alive = false;
+      // 出局者未打出的恶魔牌随手牌一起弃置，免得下轮误认其附魔。
+      if(state.night)state.night.seats[punishedSeat].devilId=null;
       state.discard.push(...punished.hand);
       punished.hand = [];
-    } else {
-      state.bullets = Math.min(CHAMBERS, state.bullets + 1);
+    } else if (!penalty.extra.shielded) {
+      // 保险免罚不会推进弹仓，双倍只影响这一次判罚。
+      const extra=state.night?.curses.filter(c=>c==='heavy').length??0;
+      state.bullets = Math.min(CHAMBERS, state.bullets + (state.emptyIncrement === 2 ? 2 : 1)+extra);
     }
 
     state.lastReveal = {
+      ...penalty.extra,
       playSeat: player.seat,
       challengerSeat: challenger.seat,
       cards: pending.cards,
@@ -380,7 +419,7 @@ export function applyCommand(previous: GameState, command: Command): CommandResu
     log(
       state,
       'shot',
-      died
+      penalty.extra.shielded ? `${punished.name} 使用免罚硬币，本次免罚` : died
         ? `${punished.name} 扣下扳机 —— 第 ${chamber + 1} 号弹仓有子弹，出局`
         : `${punished.name} 扣下扳机 —— 空枪，弹仓加到 ${state.bullets}/6`,
       { seat: punished.seat },

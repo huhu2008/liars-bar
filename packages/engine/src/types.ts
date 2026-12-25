@@ -1,3 +1,4 @@
+import type { NightCommand, NightState, NightView } from './night';
 /** 牌面与对局的基础类型：单一事实源，前后端共用。 */
 
 export const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'] as const;
@@ -46,7 +47,19 @@ export type LogKind =
   | 'pass'
   | 'end';
 
-export interface LogEntry {
+/** 出牌者主动公开的姿态，不暗示任何一张牌的真假。 */
+export type Act = 'taunt' | 'plead' | 'calm' | 'silent';
+
+export interface PublicAct {
+  act?: Act;
+  /** 醉汉起哄只强化这一手挑衅，记忆不会自动延续加成。 */
+  cheer?: boolean;
+}
+
+export interface LogEntry extends PublicAct {
+  /** 特殊桌翻牌时固化真实判词和当时的点数，避免事后用经典规则重新猜。 */
+  truthful?: boolean;
+  targetRank?: TableRank;
   seq: number;
   round: number;
   kind: LogKind;
@@ -56,13 +69,16 @@ export interface LogEntry {
 }
 
 /** 桌面上待结算的一手牌：cards 只允许服务端与投影层看到 */
-export interface PendingPlay {
+export interface PendingPlay extends PublicAct {
   seat: number;
   cards: Card[];
   claimCount: number;
 }
 
 export interface LastReveal {
+  shielded?: boolean;
+  doubled?: boolean;
+  devilId?: string;
   playSeat: number;
   challengerSeat: number;
   cards: Card[];
@@ -73,7 +89,18 @@ export interface LastReveal {
   bullets: number;
 }
 
+/** 每次应答只记公开事实。放过的牌始终未知，不留牌面、牌号或隐藏真值。 */
+export interface PublicResponse extends PublicAct {
+  playSeat: number;
+  responderSeat: number;
+  count: number;
+  outcome: 'accepted' | 'truth' | 'bluff';
+}
+
 export interface GameState {
+  night?: NightState;
+  /** 极限诈唬桌空枪后增加两发，旧局默认一发。 */
+  emptyIncrement?: 1 | 2;
   seed: number;
   /** 随机数游标：写回状态，保证任何时刻可复现/可重放 */
   rng: number;
@@ -103,13 +130,16 @@ export interface GameState {
    * discard 里混着没人看见过的牌，不能拿来当已知信息。
    */
   publicCards: Card[];
+  /** 只随这场游戏存档，不进入玩家视图。旧存档从下一次应答开始积累。 */
+  responseHistory?: PublicResponse[];
   log: LogEntry[];
   seq: number;
 }
 
 export type Command =
-  | { t: 'PLAY'; seat: number; cardIds: string[] }
-  | { t: 'CHALLENGE'; seat: number }
+  | NightCommand
+  | ({ t: 'PLAY'; seat: number; cardIds: string[] } & PublicAct)
+  | { t: 'CHALLENGE'; seat: number; allIn?: boolean }
   /** 手里没牌也没人可质疑时跳过自己（避免全场空手死锁） */
   | { t: 'PASS'; seat: number }
   | { t: 'NEXT_ROUND' };
@@ -117,7 +147,7 @@ export type Command =
 export type GameEvent =
   | { t: 'ROUND_START'; round: number; targetRank: Rank; turnSeat: number }
   | { t: 'DEALT'; seat: number; count: number }
-  | { t: 'PLAYED'; seat: number; count: number; claim: Rank }
+  | ({ t: 'PLAYED'; seat: number; count: number; claim: Rank } & PublicAct)
   | { t: 'CHALLENGED'; seat: number; targetSeat: number }
   | { t: 'REVEALED'; playSeat: number; challengerSeat: number; cards: Card[]; truthful: boolean }
   | { t: 'SHOT'; seat: number; died: boolean; chamber: number; bullets: number }
@@ -145,6 +175,7 @@ export interface SeatView {
 }
 
 export interface PlayerView {
+  night?: NightView;
   seat: number;
   round: number;
   phase: Phase;
@@ -166,7 +197,7 @@ export interface PlayerView {
    * 只手牌 + 已公开牌推算，不含任何隐藏信息。
    */
   rankRemaining: number;
-  pendingPlay: { seat: number; count: number } | null;
+  pendingPlay: ({ seat: number; count: number } & PublicAct) | null;
   lastReveal: LastReveal | null;
   winnerSeat: number | null;
   /** 本轮打完手牌的人（官方：除非下家质疑，否则他赢下这一轮） */

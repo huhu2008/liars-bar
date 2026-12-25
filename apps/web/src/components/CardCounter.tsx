@@ -40,6 +40,7 @@ interface CountRow {
   remaining: number;
 }
 
+/** 仅扣除手牌和已公开的牌，暗牌不参与记牌。 */
 function buildRow(rank: string, total: number, view: PlayerView): CountRow {
   const hand = view.me?.hand ?? [];
   const pub = view.publicCards ?? [];
@@ -55,6 +56,7 @@ function buildRow(rank: string, total: number, view: PlayerView): CountRow {
   };
 }
 
+/** 桌边折叠显示，手机记录弹窗默认展开。 */
 export function CardCounter({ view, defaultOpen = false, className = '' }: CardCounterProps) {
   const [open, setOpen] = useState(defaultOpen);
 
@@ -77,10 +79,10 @@ export function CardCounter({ view, defaultOpen = false, className = '' }: CardC
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls="card-counter-body"
-        className="flex w-full items-center gap-2 rounded-full border border-amber-800/40 bg-black/40 px-3 py-1.5 tracking-[0.16em] text-amber-200/60 backdrop-blur-sm transition-colors hover:border-amber-600/60 hover:text-amber-100"
+        className="flex min-h-10 w-full items-center gap-2 rounded-full sm:min-h-0 border border-amber-800/40 bg-black/40 px-3 py-1.5 tracking-[0.16em] text-amber-200/85 backdrop-blur-sm transition-colors hover:border-amber-600/60 hover:text-amber-100"
       >
         <span className="tracking-[0.2em]">记牌</span>
-        <span className="hidden flex-1 truncate text-right text-[10px] tracking-normal text-brass-400/80 sm:block">
+        <span className="flex-1 truncate text-right text-[12px] tracking-normal text-brass-400 sm:text-[10px]">
           {headline}
         </span>
         <span className="text-[10px] opacity-60">{open ? '收起' : '展开'}</span>
@@ -97,10 +99,10 @@ export function CardCounter({ view, defaultOpen = false, className = '' }: CardC
             ))}
           </div>
 
-          <div className="mt-2.5 flex items-center gap-2.5 border-t border-brass-500/15 pt-2 text-[9px] tracking-[0.1em] text-amber-100/35">
+          <div className="mt-2.5 flex items-center gap-2.5 border-t border-brass-500/15 pt-2 text-[11px] tracking-[0.1em] text-amber-100/75 sm:text-[9px]">
             <Legend swatch="bg-brass-500/90" label="已翻" />
             <Legend swatch="bg-amber-100/30" label="我手上" />
-            <Legend swatch="border border-dashed border-brass-500/35" label="未知" />
+            <Legend swatch="border border-dashed border-brass-500/60" label="未知" />
           </div>
         </div>
       )}
@@ -108,6 +110,7 @@ export function CardCounter({ view, defaultOpen = false, className = '' }: CardC
   );
 }
 
+/** 一行中同时标出本人持有、公开和未知牌数。 */
 function Row({ row, isTarget }: { row: CountRow; isTarget: boolean }) {
   return (
     <div
@@ -121,7 +124,7 @@ function Row({ row, isTarget }: { row: CountRow; isTarget: boolean }) {
     >
       <span
         className={`w-8 shrink-0 font-display text-[12px] tracking-[0.12em] ${
-          isTarget ? 'text-brass-400' : 'text-amber-100/55'
+          isTarget ? 'text-brass-400' : 'text-amber-100/80'
         }`}
       >
         {row.label}
@@ -138,7 +141,7 @@ function Row({ row, isTarget }: { row: CountRow; isTarget: boolean }) {
                   ? 'bg-brass-500/90'
                   : state === 'mine'
                     ? 'bg-amber-100/30'
-                    : 'border border-dashed border-brass-500/35'
+                    : 'border border-dashed border-brass-500/60'
               }`}
             />
           );
@@ -148,17 +151,18 @@ function Row({ row, isTarget }: { row: CountRow; isTarget: boolean }) {
       <span className="flex shrink-0 items-baseline gap-1 tabular-nums">
         <span
           className={`text-[12px] ${
-            row.remaining === 0 ? 'text-amber-100/25' : 'text-amber-100/85'
+            row.remaining === 0 ? 'text-amber-100/55' : 'text-amber-100/85'
           }`}
         >
           {row.remaining}
         </span>
-        <span className="text-[9px] text-amber-200/30">/{row.total}</span>
+        <span className="text-[9px] text-amber-200/65">/{row.total}</span>
       </span>
     </div>
   );
 }
 
+/** 颜色与边框对应牌数条中的三类信息。 */
 function Legend({ swatch, label }: { swatch: string; label: string }) {
   return (
     <span className="flex items-center gap-1">

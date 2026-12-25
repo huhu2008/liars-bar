@@ -1,0 +1,77 @@
+/* 角标只保留一条当前位置。规则、人物回忆与限制收在手册内。 */
+.cellar-place {
+  white-space:nowrap;
+  color:#e5bd7d;
+  font-size:11px;
+  font-variant-numeric:tabular-nums;
+}
+.cellar-forecast {
+  margin:0 0 10px;
+  font-size:12px;
+  line-height:1.6;
+  color:#f1d4a8;
+  text-wrap:balance;
+}
+.night-book .cellar-memory {display:flex;gap:11px;align-items:center}
+.cellar-memory img {width:56px;height:66px;object-fit:cover;object-position:center top;flex:none;mask-image:linear-gradient(black 75%,transparent)}
+.cellar-memory>div {flex:1;min-width:0}
+.night-book .cellar-memory h3,.night-book .cellar-note h3 {font-size:14px}
+.night-book .cellar-memory p,.night-book .cellar-note p {font-size:12px}
+.night-book .cellar-note p:first-of-type {color:#f1c68c}
+.night-dock .night-handles[data-depth="1"] {grid-template-columns:1fr}
+.night-handles[data-depth="1"] button {display:flex;align-items:center;justify-content:center;gap:14px}
+.night-handles[data-depth="1"] button::after {content:'›';color:#e7bb78;font-size:17px}
+.night-dock .night-handles[data-depth="2"],.night-book nav[data-depth="2"] {grid-template-columns:1.3fr 1fr}
+/* 铁门在两侧合拢，最终桌的钥匙光从底线掠过。入场没有遮挡触摸的背景层。 */
+.cellar-gate{
+  --edge:#c89254;
+  position:absolute;
+  left:50%;top:46%;translate:-50% -50%;
+  display:flex;align-items:center;gap:15px;
+  padding:5px 32px 6px 18px;
+  background:linear-gradient(90deg,transparent,#100805f7 13%,#140b06ed 87%,transparent);
+  color:#f5ead7;
+  z-index:14;pointer-events:none;
+  isolation:isolate;white-space:nowrap;
+  filter:drop-shadow(0 6px 10px #1006008c);
+}
+.cellar-gate[data-guardian="boss"]{--edge:#ffb169;background:radial-gradient(ellipse at center,#461407 0,#190a05f2 55%,transparent 74%)}
+.cellar-gate img{height:92px;width:74px;object-fit:cover;object-position:center top;margin:-12px 0 -5px;mask-image:linear-gradient(#000 70%,transparent)}
+.cellar-sign{display:grid;gap:2px}
+.cellar-sign small{font-size:11px;color:var(--edge);letter-spacing:.22em}
+.cellar-sign strong{font-size:21px;letter-spacing:.08em;line-height:1.35}
+.cellar-sign span{font-size:12px;color:#e9cca0}
+.cellar-strike{position:absolute;inset:0;z-index:-1;overflow:hidden}
+.cellar-strike i{position:absolute;width:50%;inset-block:0;border-block:1px solid var(--edge);mask-image:linear-gradient(90deg,transparent,black 62%)}
+.cellar-strike i:first-child{left:0}
+.cellar-strike i:last-child{right:0;mask-image:linear-gradient(270deg,transparent,black 62%)}
+.cellar-gate[data-motion="full"]{animation:cellarFade .35s both}
+.cellar-gate[data-motion="full"][data-guardian="elite"] i:first-child{animation:cellarLock .54s both}
+.cellar-gate[data-motion="full"][data-guardian="elite"] i:last-child{animation:cellarLock .54s both;--offset:105%}
+.cellar-gate[data-motion="full"][data-guardian="boss"] .cellar-strike::after{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(102deg,transparent 30%,#ffd78a6b 48%,transparent 63%);
+  animation:cellarGlint 1.45s ease-out both;
+}
+.cellar-gate[data-motion="full"][data-guardian="boss"] img{animation:cellarBoss .85s ease-out both}
+.cellar-gate[data-paused="true"],.cellar-gate[data-paused="true"] *,.cellar-gate[data-paused="true"] *::after{animation-play-state:paused!important}
+@keyframes cellarFade{from{opacity:0}to{opacity:1}}
+@keyframes cellarLock{0%{transform:translateX(var(--offset,-105%))}70%{transform:translateX(0)}84%{transform:translateX(calc(var(--offset,-105%) * .05))}100%{transform:translateX(0)}}
+@keyframes cellarGlint{from{translate:-100% 0}to{translate:100% 0}}
+@keyframes cellarBoss{from{filter:brightness(.12)}to{filter:brightness(1)}}
+@media(max-height:450px){
+ .cellar-gate{top:44%;gap:8px}
+ .cellar-gate img{width:52px;height:61px}
+ .cellar-sign strong{font-size:16px}
+ .cellar-sign small,.cellar-sign span{font-size:10px}
+}
+@media(prefers-reduced-motion:reduce){
+ .cellar-gate,.cellar-gate *,.cellar-gate *::after{animation:none!important}
+}
+/* 横屏的双点数可能比单点数宽，窄顶栏只保留章号，让出牌桌操作空间。 */
+@media(orientation:landscape) and (max-width:900px) {
+ .cellar-place span{display:none}
+ .cellar-gate{top:57%;padding-block:3px;gap:7px}
+ .cellar-gate img{height:53px;width:48px}
+ .cellar-sign{gap:0}
+}

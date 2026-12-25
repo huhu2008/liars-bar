@@ -45,7 +45,28 @@ export function onGameVisibility(listener: (hidden: boolean) => void): () => voi
   return () => { listeners.delete(listener); };
 }
 
+let tableLoading = false;
+
+/** 首次进桌等待实际渲染，独立于系统后台和弹窗的暂停状态。 */
+export function setTableLoading(loading: boolean): void {
+  tableLoading = loading;
+  syncPause();
+}
+
+let reviewing = false;
+/** 查看结算复盘时保留剩余时间，收起或卸载时归还。 */
+export function setReviewOpen(open: boolean) {
+  reviewing = open;
+  syncPause();
+}
 let settingsOpen = false;
+let recordsOpen = false;
+
+/** 牌桌记录独立持有暂停状态，横竖屏切换或切回前台时不能提前恢复。 */
+export function setTableRecordsOpen(open: boolean): void {
+  recordsOpen = open;
+  syncPause();
+}
 
 /** 设置占用玩家输入时暂停单人局；关闭面板后仍要尊重后台暂停。 */
 export function setTableSettingsOpen(open: boolean): void {
@@ -55,7 +76,7 @@ export function setTableSettingsOpen(open: boolean): void {
 
 /** 合并后台和弹窗的暂停状态，避免关闭其中一个时提前恢复。 */
 function syncPause(): void {
-  const hidden = document.hidden || settingsOpen;
+  const hidden = document.hidden || tableLoading || settingsOpen || recordsOpen || reviewing;
   if (hidden === (pausedAt !== null)) return;
   if (hidden) {
     pausedAt = performance.now();

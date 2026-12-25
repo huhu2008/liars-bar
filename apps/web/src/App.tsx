@@ -1,15 +1,25 @@
+import {UndergroundStatus} from './components/Underground';
+import {ledger} from './vault';
+import {Encounter} from './components/Encounter';
+import { Theater } from './components/Theater';
+import { Journey } from './components/Journey';
+import { MODES, specialMode } from './data/modes';
+import { TableDrama } from './components/TableDrama';
+import { ContractProgress } from './components/ContractProgress';
 import { legalActions, project, type PlayerView } from '@liars/engine';
 import { asset, cardFaceAsset } from './data/assetPath';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { setTableLoading } from './gameClock';
+import { Suspense, lazy, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { presentedTable } from './data/challengeReveal';
+import { TableRecords, LogPanel, TableNotice } from './components/TableRecords';
 import { CardCounter } from './components/CardCounter';
 import { CharacterSelect } from './components/CharacterSelect';
 import { SettingsPanel } from './components/SettingsPanel';
 import { RevealOverlay } from './components/RevealOverlay';
 import { TimerRing } from './components/TimerRing';
 import { handHitTargets } from './three/handLayout';
-import { HUMAN_SEAT, TURN_MS, useGame } from './store';
+import { HUMAN_SEAT, tableTime, useGame } from './store';
 
 /** 3D 栈按需加载：选角页不背 three 的下载体积 */
 const TableCanvas = lazy(() => import('./three/TableCanvas'));
@@ -17,24 +27,6 @@ const TableCanvas = lazy(() => import('./three/TableCanvas'));
 /** 右上角低频动作的统一长相：安静，hover 才亮 */
 const HUD_LINK =
   'rounded px-1.5 py-0.5 text-[11px] leading-none text-amber-200/70 transition-colors hover:bg-white/5 hover:text-amber-100/90';
-
-/** 窄屏专用：一行最近事件，让静音/外放不便的手机玩家也能看到对手说了什么 */
-
-function MobileLogLine({ view }: { view: PlayerView }) {
-  const last = view.log[view.log.length - 1];
-  // 操作区已经持续展示这次出牌，手机上省去重复的声明。
-  if (!last || (view.phase === 'turn' && view.pendingPlay && last.kind === 'play')) return null;
-  return (
-    <div
-      className="pointer-events-none absolute inset-x-3 bottom-24 z-10 sm:hidden"
-      aria-live="polite"
-    >
-      <div className="truncate rounded-md border border-amber-900/40 bg-black/55 px-2.5 py-1.5 text-[11px] leading-tight text-amber-100/60">
-        {last.text}
-      </div>
-    </div>
-  );
-}
 
 /** 把一张牌翻译成读屏能读的文本（3D canvas 里牌面只是贴图，读屏拿不到） */
 function describeCard(card: { rank: string; suit: string }, index: number, selected: boolean): string {
@@ -57,16 +49,73 @@ function HandHitLayer({
   inputLocked?: boolean;
   onToggle: (id: string) => void;
 }) {
+  // 标记随真实牌角投影移动，仅对本人显示附魔状态。
+  const devilId=useGame(s=>s.game.night?.seats[0]?.devilId);
   // 移动浏览器会把狭窄牌角的点击吸附到邻近按钮，按指尖落点记下真实可见的牌。
   const touchedCard = useRef<string | undefined>(undefined);
+  // 记录穿过的牌和每一步实际改动，沿原路返回就逐步撤销，三张上限不会吞掉原有选择。
+  const drag=useRef<{snapshot:ReturnType<typeof useGame.getState>;pointer:number;start:number;last:number;before:string[];x:number;slid:boolean;inverse:DOMMatrix[]}|null>(null);
+  const suppress=useRef(false);
+  /** 退出手势时只撤销本次划动，已进入下一手时绝不回写。 */
+  function cancelSlide(){
+    const d=drag.current;
+    drag.current=null;touchedCard.current=undefined;
+    if(!d)return;
+    suppress.current=true;
+    if(d.slid&&useGame.getState().game===d.snapshot.game)useGame.setState({selected:d.before,act:d.snapshot.act});
+  }
+  useEffect(()=>{
+    const events=['resize','blur','orientationchange','pagehide'];
+    events.forEach(e=>window.addEventListener(e,cancelSlide));
+    document.addEventListener('visibilitychange',cancelSlide);
+    return ()=>{
+      events.forEach(e=>window.removeEventListener(e,cancelSlide));
+      document.removeEventListener('visibilitychange',cancelSlide);
+    };
+  },[]);
+  /** 一次移动跨过多张牌时按手牌序号补齐，反向划回恢复起始状态。 */
+  function slide(event:React.PointerEvent){
+    const d=drag.current;
+    if(!d||d.pointer!==event.pointerId||(!d.slid&&Math.abs(event.clientX-d.x)<7))return;
+    // 一次手势内保持按下时的投影。被选中的牌升高后，手指反向划过原位置仍能撤销。
+    let end=-1;
+    for(let i=d.inverse.length-1;i>=0;i--){
+      const pt=d.inverse[i]!.transformPoint(new DOMPoint(event.clientX,event.clientY));
+      if(pt.w>0 && pt.x>=0 && pt.x<=62*pt.w && pt.y>=0 && pt.y<=88*pt.w){end=i;break}
+    }
+    if(end<0||end===d.last)return;
+    d.slid=true;
+    suppress.current=true;
+    d.last=end;
+    const next=new Set(d.before);
+    const add=!next.has(hand[d.start]!.id);
+    for(let i=d.start;;i+=Math.sign(end-d.start)){
+      const id=hand[i]!.id;
+      if(!add)next.delete(id);
+      else if(next.size<3)next.add(id);
+      if(i===end)break;
+    }
+    const current=useGame.getState().selected;
+    for(const id of current)if(!next.has(id))onToggle(id);
+    for(const id of next)if(!current.includes(id))onToggle(id);
+  }
   return (
     <div className="pointer-events-none absolute inset-0"
       onPointerDownCapture={event => {
+        if(!event.isPrimary)return;
+        suppress.current=false;
         touchedCard.current = event.pointerType === 'touch'
           ? document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-card]')?.dataset.card
           : undefined;
+        const start=hand.findIndex(card=>card.id===touchedCard.current);
+        if(start>=0){
+          const inverse=hand.map(card=>new DOMMatrix(handHitTargets.get(card.id)?.style.getPropertyValue('--hand-pose')||undefined).inverse());
+          drag.current={snapshot:useGame.getState(),pointer:event.pointerId,start,last:start,before:selected.slice(),x:event.clientX,slid:false,inverse};
+        }
       }}
-      onPointerCancelCapture={() => { touchedCard.current = undefined; }}>
+      onPointerMoveCapture={slide}
+      onPointerUpCapture={e=>{if(e.isPrimary){if(drag.current?.slid)slide(e);drag.current=null}}}
+      onPointerCancelCapture={cancelSlide}>
       {hand.map((card, index) => {
         const isSelected = selected.includes(card.id);
         return (
@@ -75,7 +124,7 @@ function HandHitLayer({
             type="button"
             data-testid="hand-card"
             data-card={card.id}
-            aria-label={describeCard(card, index + 1, isSelected)}
+            aria-label={describeCard(card, index + 1, isSelected)+(devilId===card.id?' · 恶魔牌':'')}
             aria-pressed={isSelected}
             ref={button => {
               if (button) handHitTargets.set(card.id, button);
@@ -84,57 +133,18 @@ function HandHitLayer({
             disabled={!myTurn || inputLocked}
             onClick={event => {
               // 保留浏览器对拖动取消点击的判断；键盘和读屏激活使用当前焦点牌。
+              if(event.detail>0 && suppress.current){suppress.current=false;return}
               const id = event.detail > 0 ? touchedCard.current ?? card.id : card.id;
               touchedCard.current = undefined;
               onToggle(id);
             }}
-            className="pointer-events-auto absolute left-0 top-0 h-[88px] w-[62px] origin-top-left touch-manipulation cursor-pointer rounded border border-transparent bg-transparent enabled:hover:border-amber-300/30 focus-visible:outline focus-visible:outline-brass-400 disabled:pointer-events-none"
+            className="pointer-events-auto absolute left-0 top-0 h-[88px] w-[62px] origin-top-left touch-none cursor-pointer rounded border border-transparent bg-transparent enabled:hover:border-amber-300/30 focus-visible:outline focus-visible:outline-brass-400 disabled:pointer-events-none"
             style={{ transform: 'var(--hand-pose, translate(-100vw, -100vh))' }}
-          />
+          >
+            {devilId===card.id&&<span className="pointer-events-none absolute -top-3 left-0 rounded border border-amber-400/70 bg-red-950 px-1 text-[9px] text-amber-100">恶魔</span>}
+          </button>
         );
       })}
-    </div>
-  );
-}
-
-function LogPanel({ view }: { view: PlayerView }) {
-  // 默认收起：安静的时候不该占掉半张桌子的角落，想看历史再点标题
-  const [expanded, setExpanded] = useState(false);
-  // 桌面与移动记录共用按实际演出进度投影的公开日志。
-  const entries = view.log.slice(-120).reverse();
-  const tone: Record<string, string> = {
-    round: 'text-brass-400',
-    play: 'text-amber-100/70',
-    challenge: 'text-orange-300',
-    reveal: 'text-amber-200',
-    shot: 'text-red-300',
-    eliminate: 'text-red-400',
-    end: 'text-emerald-300',
-  };
-  return (
-    <div
-      className={`panel flex w-44 flex-col overflow-hidden bg-black/45 transition-[max-height] duration-300 ${
-        expanded ? 'max-h-[300px]' : 'max-h-[28px]'
-      }`}
-    >
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="flex items-center justify-between px-2.5 py-1.5 text-[10px] uppercase tracking-[0.28em] text-amber-200/75 transition-colors hover:text-amber-200/70"
-      >
-        <span>记录</span>
-        <span className="tracking-normal opacity-70">{expanded ? '收起' : `${entries.length} 条 ›`}</span>
-      </button>
-      {expanded && (
-        <div className="flex-1 space-y-1 overflow-y-auto border-t border-amber-900/30 px-2.5 py-2 text-[11px] leading-relaxed">
-          {entries.map((e) => (
-            <div key={e.seq} className={tone[e.kind] ?? 'text-amber-100/60'}>
-              <span className="mr-1 text-[10px] text-amber-200/25">#{e.round}</span>
-              {e.text}
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -166,7 +176,7 @@ function PortraitHint() {
   if (!show) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-[62px] z-10 flex justify-center px-4">
+    <div className="pointer-events-none absolute inset-x-0 top-[max(6.25rem,calc(env(safe-area-inset-top)+6rem))] z-10 flex justify-center px-4 sm:top-[106px]">
       <div className="rounded-full border border-amber-900/45 bg-black/55 px-3 py-1 text-[11px] leading-none tracking-[0.04em] text-amber-200/55 backdrop-blur-sm">
         横屏更宽敞 · 按住画面拖动可转视角
       </div>
@@ -175,14 +185,25 @@ function PortraitHint() {
 }
 
 function TableScreen() {
+  const [loading, setLoading] = useState(true);
+  // 覆盖模块下载、场景资源等待和首帧编译，退出牌桌时始终释放暂停。
+  useLayoutEffect(() => {
+    if (!loading) return;
+    setTableLoading(true);
+    return () => setTableLoading(false);
+  }, [loading]);
   const game = useGame((s) => s.game);
+  const matchConfig = useGame(s => s.matchConfig);
+  const mode = matchConfig.mode;
   const characters = useGame((s) => s.characters);
   const selected = useGame((s) => s.selected);
+  const drafting=useGame(s=>s.thinkingSeat!==null && s.game.phase==="turn" && s.game.players[0]!.alive);
   const toggleCard = useGame((s) => s.toggleCard);
 
   // 键盘操作：数字键选牌、Enter 出牌、C 质疑、Esc 取消
   // （之前整局只能用鼠标，键盘用户完全没法玩）
   useEffect(() => {
+    if (loading) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (e.defaultPrevented || e.isComposing || t?.closest('input, textarea, select') || t?.isContentEditable) return;
@@ -211,14 +232,14 @@ function TableScreen() {
         return;
       }
       // 退格按选牌顺序撤回一张；Esc 保留原来的一次清空行为。
-      if (e.key === 'Backspace' && myTurn && !st.inputLocked && st.selected.length) {
+      if (e.key === 'Backspace' && (myTurn || st.thinkingSeat!==null) && !st.inputLocked && st.selected.length) {
         e.preventDefault();
         st.toggleCard(st.selected[st.selected.length - 1]!);
         return;
       }
-      if (e.key === 'Escape' && myTurn && !st.inputLocked) {
+      if (e.key === 'Escape' && (myTurn || st.thinkingSeat!==null) && !st.inputLocked) {
         e.preventDefault();
-        useGame.setState({ selected: [], error: null });
+        useGame.setState({ selected: [], act: null, error: null });
         return;
       }
       if (e.key === 'Enter' || e.key === ' ') {
@@ -235,7 +256,7 @@ function TableScreen() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [loading]);
   const deadline = useGame((s) => s.deadline);
   const thinkingSeat = useGame((s) => s.thinkingSeat);
   const voiceOn = useGame((s) => s.voiceOn);
@@ -243,6 +264,8 @@ function TableScreen() {
   const volume = useGame((s) => s.volume);
   const setVolume = useGame((s) => s.setVolume);
   const restart = useGame((s) => s.restart);
+  const rematch = useGame(s => s.rematch);
+  const dailyTable = useGame(s => s.matchConfig.daily);
   const backToSelect = useGame((s) => s.backToSelect);
   const error = useGame((s) => s.error);
   const playSelected = useGame((s) => s.playSelected);
@@ -250,8 +273,9 @@ function TableScreen() {
   const passTurn = useGame((s) => s.passTurn);
 
   const [viewReset, setViewReset] = useState(0);
-  /** 窄屏下右上角收成一个 ⋯：三个低频动作塞进菜单，别把 HUD 挤成竖排 */
+  /** 窄屏下右上角收成一个 ⋯：低频动作塞进菜单，别把 HUD 挤成竖排 */
   const [menuOpen, setMenuOpen] = useState(false);
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -308,13 +332,17 @@ function TableScreen() {
     { label: '换角色', onClick: backToSelect },
   ];
 
+  // 窄屏收起了桌面的两个面板，从同一个菜单同时查看记牌和记录。
+  // 新桌隔离上一桌仍在退场的结算动画，禁止旧奖励重新绑定到新局。
+  const tableId=useGame(s=>s.matchId);
+  const storm=view.night?.event==='storm';
+  const mobileActions = storm?hudActions:[{ label: '牌桌记录', onClick: () => setRecordsOpen(true) }, ...hudActions];
+
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#0b0603]">
-      <div className="absolute inset-0 [&_canvas]:touch-none">
-        <Suspense
-          fallback={
+    <div data-table-stage="" className="relative h-[100dvh] w-full overflow-hidden bg-[#0b0603]">
+      {loading && (
             <div
-              className="relative grid h-full place-items-center"
+              data-table-loading="" role="status" className="absolute inset-0 z-[900] grid place-items-center"
               style={{
                 backgroundImage: `url(${asset('assets/scene/tavern.jpg')})`,
                 backgroundSize: 'cover',
@@ -346,14 +374,17 @@ function TableScreen() {
                 }
               `}</style>
             </div>
-          }
-        >
+      )}
+      <div inert={loading} className="absolute inset-0">
+      <div className="absolute inset-0 [&_canvas]:touch-none">
+        <Suspense fallback={null}>
           <TableCanvas
             view={view}
             characters={characters}
             selected={selected}
             onSelect={toggleCard}
             resetSignal={viewReset}
+            onFirstFrame={loading ? () => setLoading(false) : undefined}
           />
         </Suspense>
         {/* 两侧的“还有别人”提示：一列竖排小字，不再用一条渐变遮住画面边缘 */}
@@ -375,7 +406,7 @@ function TableScreen() {
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] sm:gap-3 sm:p-4">
         <div
           className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-xl border border-amber-900/40 bg-black/75 py-1.5 pl-1.5 pr-2.5 backdrop-blur-sm sm:gap-2.5 sm:pl-2 sm:pr-3"
-          title={`弹仓 ${view.bullets}/6 · 牌堆 ${view.deckCount}${view.myLies > 0 ? ` · 名声 ${view.myLies}` : ''} · 弃牌堆 ${view.discardCount}`}
+          title={`弹仓 ${view.bullets}/6 · 牌堆 ${view.deckCount}${view.myLies > 0 ? ` · 名声 ${view.myLies}` : ''} · 弃牌堆 ${storm?'？':view.discardCount}`}
         >
           {view.tableCard ? (
             <img
@@ -401,14 +432,16 @@ function TableScreen() {
                   exit={{ opacity: 0, y: 6, filter: 'blur(2px)' }}
                   transition={{ duration: 0.22, ease: 'easeOut' }}
                 >
-                  {view.targetRank ?? '—'}
+                  {view.targetRank ?? "—"}{view.night?.secondRank?" · "+view.night.secondRank:""}
                 </motion.span>
               </AnimatePresence>
               <span className="hidden text-[10px] leading-none text-amber-200/75 sm:inline">本轮点数</span>
+              {mode==='underground'?<UndergroundStatus/>:mode === 'campaign' || mode === 'tournament' ? <Journey view={view}/> : mode && <span className="whitespace-nowrap text-[10px] text-brass-400">{MODES[mode]}</span>}
+              <ContractProgress view={view} />
             </div>
             {/* ≥sm：完整的一行浅灰小字 */}
             <div className="hidden items-baseline gap-1 whitespace-nowrap text-[10px] leading-none text-amber-200/75 sm:flex">
-              <span className="text-amber-100/80">{me?.name ?? '你'}</span>
+              <span className="text-amber-100/80">{ledger().title && ledger().title+' · '}{me?.name ?? '你'}</span>
               <span className="text-amber-200/90">·</span>
               <span>第 {view.round} 轮</span>
               <span className="text-amber-200/90">·</span>
@@ -510,7 +543,7 @@ function TableScreen() {
                   }}
                   className="absolute right-0 top-8 z-40 w-[116px] overflow-hidden rounded-lg border border-amber-900/50 bg-[#150c07]/95 p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] backdrop-blur"
                 >
-                  {hudActions.map((a) => (
+                  {mobileActions.map((a) => (
                     <button
                       key={a.label}
                       type="button"
@@ -520,7 +553,7 @@ function TableScreen() {
                         setMenuOpen(false);
                         a.onClick();
                       }}
-                      className="block w-full rounded px-2 py-1.5 text-left text-[12px] text-amber-100/70 transition-colors active:bg-white/10"
+                      className="block min-h-10 w-full rounded px-2 py-1.5 text-left text-[12px] text-amber-100/70 transition-colors active:bg-white/10"
                     >
                       {a.label}
                     </button>
@@ -532,18 +565,23 @@ function TableScreen() {
         </div>
       </div>
 
-      <PortraitHint />
+      {(mode==='encounters'||mode==='underground')&&<Encounter key={tableId+"-"+view.round} view={view}/>}
+      <TableDrama key={game.seed} view={view} />
+      {mode !== 'theater' && mode !== 'encounters' && mode !== 'underground' && <PortraitHint />}
 
-      {/* 记录 + 记牌：手机上让位给手牌和按钮，平板以上再出现 */}
-      {/* 手机上记录面板是隐藏的，但对手说了什么不能只靠语音 —— 这里补一条最近事件 */}
-      <MobileLogLine view={view} />
+      <TableNotice view={view} ready={myTurn && !inputLocked && !waitingOthers}
+        challenged={challengeReveal?.before.pendingPlay?.seat === HUMAN_SEAT} />
 
-      <div className="pointer-events-none absolute bottom-32 left-4 hidden sm:block">
-        <div className="pointer-events-auto">
-          <CardCounter view={view} />
-          <LogPanel view={view} />
+      {storm?null:recordsOpen ? (
+        <TableRecords view={view} onClose={() => setRecordsOpen(false)} />
+      ) : (
+        <div className="pointer-events-none absolute bottom-2 left-2 hidden sm:block">
+          <div className="pointer-events-auto">
+            <CardCounter view={view} />
+            <LogPanel view={view} />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 底部：计时 + 操作 */}
       {/* 自己把手牌打完了：官方规则下这是「等别人质疑还是放过」的阶段 */}
@@ -558,22 +596,24 @@ function TableScreen() {
       {/* 玩家已出局：只观战，给出明确提示 */}
       {!view.me.alive && view.phase === 'turn' && (
         <div className="pointer-events-none absolute inset-x-0 bottom-[104px] z-10 flex justify-center sm:bottom-28">
-          <div className="flex items-center gap-2 rounded-full border border-amber-800/50 bg-black/70 px-4 py-1.5 text-[12px] tracking-[0.2em] text-amber-200/70 backdrop-blur-sm">
+          <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-800/50 bg-black/70 px-3 py-1.5 text-xs text-amber-200/70 backdrop-blur-sm">
             <img src={asset('assets/ui/ic-ban.png')} alt="" className="h-4 w-4 opacity-80" />
-            你已出局 · 观战中
+            观战中
+            {!dailyTable && !matchConfig.journey && !matchConfig.run && !specialMode(mode) && <button type="button" className="btn-ghost pointer-events-auto px-2 py-1" onClick={rematch}>原班再战</button>}
             <button type="button" className="btn-ghost pointer-events-auto ml-2 px-2 py-1" onClick={restart}>再开一桌</button>
           </div>
         </div>
       )}
 
-      {/* 操作栏：手机整条贴底铺满（拇指够得到），平板以上退回右下角的小方块 */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-end sm:inset-x-auto sm:right-0 sm:p-2">
+      {/* 操作栏：竖屏贴底铺满，横屏收至右侧，避免操作栏遮挡左手和牌角 */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-end max-sm:landscape:left-[55%] sm:inset-x-auto sm:right-0 sm:p-2">
         <div
           data-mhud="actions"
           className="pointer-events-auto flex w-full flex-col gap-1.5 border-t border-amber-900/40 bg-black/70 px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-sm sm:w-auto sm:flex-row sm:items-center sm:gap-1.5 sm:rounded-xl sm:border sm:px-2.5 sm:py-2"
         >
+          <Theater view={view} />
           <div className="flex items-center gap-1.5 sm:order-1">
-            {myTurn && <TimerRing deadline={deadline} total={TURN_MS} size={46} />}
+            {myTurn && <TimerRing deadline={deadline} total={tableTime(game,matchConfig)} size={46} />}
             {actions.canPass ? (
               <button
                 type="button"
@@ -587,7 +627,7 @@ function TableScreen() {
               <button
                 type="button"
                 className="btn-brass min-w-0 flex-1 touch-manipulation px-3 py-1.5 text-[12px] sm:min-w-[84px] sm:flex-none"
-                disabled={!actions.canPlay || selected.length === 0}
+                disabled={!actions.canPlay || selected.length < (view.night?.minimum??1)}
                 onClick={playSelected}
               >
                 <Icon src={asset('assets/ui/ic-deck.png')} />
@@ -608,7 +648,7 @@ function TableScreen() {
           <div className="order-first flex min-h-7 items-center justify-center gap-2 text-center text-[11px] leading-snug text-amber-200/75 sm:order-2 sm:w-[104px] sm:flex-col sm:gap-0 sm:pl-0.5">
             {claim && (
               <span role="status" aria-atomic="true" data-testid="table-claim" className="text-amber-100">
-                {claimName}声称出了 <strong className="whitespace-nowrap">{claim.count} 张 {view.targetRank}</strong>
+                {claimName}声称出了 <strong className="whitespace-nowrap">{claim.count} 张 {view.targetRank}{view.night?.secondRank?' / '+view.night.secondRank:''}</strong>
               </span>
             )}
             {myTurn && !inputLocked && selected.length > 0 && (
@@ -621,9 +661,9 @@ function TableScreen() {
             {error ? (
               <span className="text-red-400">{error}</span>
             ) : view.phase !== 'turn' || claim || (myTurn && selected.length > 0) ? null : myTurn ? (
-              <>选 1–3 张</>
+              <>选 {view.night?.minimum??1}–3 张</>
             ) : (
-              <>{characters[game.turnSeat]?.name ?? '对手'} 思考中…</>
+              <>{drafting && selected.length ? '预选 '+selected.length+' 张 · 等待回合' : (characters[game.turnSeat]?.name ?? '对手')+' 思考中…'}</>
             )}
           </div>
         </div>
@@ -632,12 +672,13 @@ function TableScreen() {
       <HandHitLayer
         hand={view.me.hand}
         selected={selected}
-        myTurn={myTurn}
+        myTurn={myTurn || drafting}
         inputLocked={inputLocked}
         onToggle={toggleCard}
       />
 
-      <RevealOverlay view={view} ready />
+      <RevealOverlay key={tableId} view={view} ready />
+      </div>
     </div>
   );
 }
@@ -683,10 +724,17 @@ function LoadTimeout() {
 }
 
 export default function App() {
+  const [failed,warn]=useState(false);
+  useEffect(()=>{
+    const notify=()=>warn(true);
+    window.addEventListener('liars-storage-error',notify);
+    return ()=>window.removeEventListener('liars-storage-error',notify);
+  },[]);
   const screen = useGame((s) => s.screen);
   // 选角页 ↔ 牌桌之间做一次淡入，硬切会像页面刷新
   return (
     <div className="relative h-full w-full overflow-hidden bg-black">
+      {failed&&<button role="alert" className="absolute top-2 left-1/2 z-[999] -translate-x-1/2 rounded bg-red-950 p-2 text-xs text-amber-100" onClick={()=>warn(false)}>本地保存失败，进度可能丢失。请检查存储空间。点此关闭</button>}
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={screen}

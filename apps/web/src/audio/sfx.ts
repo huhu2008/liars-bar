@@ -1,3 +1,4 @@
+import { seatOutput } from './seatAudio';
 /**
  * 音效层：合成出来的短音（public/assets/sfx）+ 一条会呼吸的酒馆底噪。
  *
@@ -122,7 +123,7 @@ const wetBuses = new Map<Exclude<SpaceName, 'dry'>, GainNode>();
 /** 每个空间一个 convolver（接源节点要用） */
 const convs = new Map<Exclude<SpaceName, 'dry'>, ConvolverNode>();
 /** 已经接过混响的元素（MediaElementSource 只能建一次） */
-const routed = new WeakSet<HTMLAudioElement>();
+const routed = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
 
 /** 代码生成一段衰减噪声当 impulse response，模拟小酒馆的短混响 */
 function makeImpulse(context: AudioContext, seconds = 1.1, decay = 2.6): AudioBuffer {
@@ -186,23 +187,22 @@ function ensureReverb(space: Exclude<SpaceName, 'dry'>): GainNode | null {
   return wet;
 }
 
-/** 把某个音效元素接进它对应的混响（幂等，只接一次） */
-function routeThroughReverb(name: SfxName, el: HTMLAudioElement): void {
-  if (!SPACED.has(name) || routed.has(el)) return;
+/** 每个复用元素只有一个媒体源，播放前按座位重接声像与混响。 */
+function routeThroughReverb(name: SfxName, el: HTMLAudioElement, seat?: number): void {
+  const context = ensureCtx();
+  const previous = routed.get(el);
+  if (!context || (!previous && !SPACED.has(name) && !seat)) return;
   const space = SPACE_OF[name];
-  if (space === 'dry') return;
-  const bus = ensureReverb(space);
-  const conv = convs.get(space);
-  const context = ctx;
-  if (!bus || !conv || !context) return;
+  const conv = space !== 'dry' && ensureReverb(space) ? convs.get(space) : null;
   try {
-    const src = context.createMediaElementSource(el);
-    src.connect(context.destination); // 干声
-    src.connect(conv); // 湿声
-    routed.add(el);
-  } catch {
-    /* 已经接过的元素会抛，忽略 */
-  }
+    // 声音池可能把上家的音轨借给下家，使用前重接直达声，混响仍留在房间中央。
+    const output = seatOutput(context, seat);
+    const source = previous ?? context.createMediaElementSource(el);
+    source.disconnect();
+    source.connect(output);
+    if (conv) source.connect(conv);
+    routed.set(el, source);
+  } catch { /* 媒体图不可用时保留原生音效。 */ }
 }
 
 /* ------------------------------------------------------------------ */
@@ -255,7 +255,7 @@ function fireDeal(volumeScale: number): void {
 /* 播放                                                               */
 /* ------------------------------------------------------------------ */
 
-function playRaw(name: SfxName, volumeScale = 1, rate = 1): void {
+function playRaw(name: SfxName, volumeScale = 1, rate = 1, seat?: number): void {
   // 主音量在这里统一乘一次，探针记录的就是实际送达元素的音量
   record(name, volumeScale * masterVolume);
   // 复用元素避免同一音效叠太多次时堆内存
@@ -271,7 +271,7 @@ function playRaw(name: SfxName, volumeScale = 1, rate = 1): void {
     if (list.length > 4) list.shift();
   }
 
-  routeThroughReverb(name, el);
+  routeThroughReverb(name, el, seat);
   const gain = VOLUME[name] * volumeScale;
   activeGains.set(el, gain);
   el.onended = el.onerror = () => { activeGains.delete(el); };
@@ -285,7 +285,7 @@ function playRaw(name: SfxName, volumeScale = 1, rate = 1): void {
   void el.play().catch(() => { if (el.paused) activeGains.delete(el); });
 }
 
-export function sfx(name: SfxName, volumeScale = 1): void {
+export function sfx(name: SfxName, volumeScale = 1, seat?: number): void {
   if (!enabled || typeof window === 'undefined') return;
   ensureCtxRunning();
   if (name === 'card-deal') {
@@ -295,7 +295,7 @@ export function sfx(name: SfxName, volumeScale = 1): void {
 
   const duck = DUCK[name];
   if (duck) duckAmbience(duck.ratio, duck.hold);
-  playRaw(name, volumeScale);
+  playRaw(name, volumeScale, 1, seat);
 }
 
 interface SndProbe {
@@ -340,6 +340,15 @@ let ambDuckTimer: ReturnType<typeof setTimeout> | null = null;
 let ambLegacyFade: ReturnType<typeof setInterval> | null = null;
 /** 语音正在播报：底噪整体让位，不再叠加随机游走的抬高 */
 let ambHeld = false;
+let tension=1;
+/** 枪前淡出人声，枪响后短暂停顿。每次重算目标增益，不被语音结束或随机游走提前抬高。 */
+export function roomLevel(ratio:number){
+  tension=clamp01(ratio);
+  if(!ambience || ambience.paused) return;
+  if(ambGain && ctx) ambGain.gain.cancelScheduledValues(ctx.currentTime);
+  applyAmbience(tension===1 ? .54 : .034);
+}
+
 
 /** 底噪走一条低通 → 增益 → 主输出，另分一点湿声进 room，听着像在屋子里 */
 function ensureAmbienceGraph(): void {
@@ -379,11 +388,11 @@ function ensureAmbienceGraph(): void {
 
 /** 当前底噪的目标音量：随机游走 × 是否让位给语音 */
 function ambienceTarget(): number {
-  return masterVolume * Math.max(0.01, ambBaseNow * (ambHeld ? HOLD_RATIO : 1));
+  return tension * masterVolume * Math.max(0.01, ambBaseNow * (ambHeld ? HOLD_RATIO : 1));
 }
 
 function applyAmbience(smooth: number): void {
-  if (ambGain && ctx) ambGain.gain.setTargetAtTime(ambienceTarget(), ctx.currentTime, smooth);
+  if (ambGain && ctx) ambGain.gain.setTargetAtTime(ambienceTarget(), ctx.currentTime, tension===0 ? .024 : smooth);
   else if (ambience) ambience.volume = ambienceTarget();
 }
 
@@ -475,6 +484,7 @@ export function startAmbience(): void {
 }
 
 export function stopAmbience(): void {
+  tension=1;
   stopDrift();
   ambHeld = false;
   if (ambLegacyFade) {
@@ -509,3 +519,6 @@ function clamp(v: number, lo: number, hi: number): number {
 function clamp01(v: number): number {
   return clamp(v, 0, 1);
 }
+
+/** 将新增的环境和演出声接入既有上下文，沿用浏览器手势授权。 */
+export function effectContext() { return enabled ? ensureCtx() : null }

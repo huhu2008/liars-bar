@@ -79,7 +79,8 @@ export function cardBackTexture(): THREE.Texture {
   return loadImageTexture(asset('assets/cards/back-tankard.webp'));
 }
 
-function cardBackCanvasTexture(): THREE.Texture {
+/** 以双层金边和放射章绘出解锁的牌背，沿用原牌背 UV。 */
+export function sealBackTexture(): THREE.Texture {
   if (back) return back;
   const w = 256;
   const h = 358;
@@ -88,7 +89,7 @@ function cardBackCanvasTexture(): THREE.Texture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#2a1408';
+  ctx.fillStyle = '#241339';
   ctx.fillRect(0, 0, w, h);
   ctx.strokeStyle = 'rgba(224,176,98,0.22)';
   ctx.lineWidth = 2;
@@ -101,7 +102,21 @@ function cardBackCanvasTexture(): THREE.Texture {
   ctx.strokeStyle = '#c8923f';
   ctx.lineWidth = 6;
   ctx.strokeRect(14, 14, w - 28, h - 28);
-  ctx.fillStyle = 'rgba(224,176,98,0.85)';
+  ctx.save();
+  ctx.translate(w/2,h/2);
+  ctx.strokeStyle='#f9d693';
+  ctx.lineWidth=2;
+  for(let i=0;i<12;i++){
+    ctx.rotate(Math.PI/12);
+    ctx.strokeRect(-62,-62,124,124);
+  }
+  ctx.fillStyle='#411d47';
+  ctx.beginPath();
+  ctx.arc(0,0,64,0,2*Math.PI);
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.strokeRect(23,23,w-46,h-46);
+  ctx.fillStyle='#f5cd7d';
   ctx.font = 'bold 96px "PingFang SC", serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -111,6 +126,8 @@ function cardBackCanvasTexture(): THREE.Texture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.center.set(0.5, 0.5);
   tex.rotation = Math.PI;
+  tex.name = 'seal-back';
+  tex.anisotropy = 8;
   back = tex;
   return tex;
 }
@@ -174,4 +191,56 @@ const CHAR_BACK: Record<string, string> = {
 export function characterBackTexture(characterId?: string): THREE.Texture {
   const key = characterId ? CHAR_BACK[characterId] : undefined;
   return key ? loadImageTexture(asset(`assets/cards/back-${key}.webp`)) : cardBackTexture();
+}
+
+/** 琥珀牌背共用一张双向对称烫金纹样，翻转时不会暴露牌面朝向。 */
+export function amberBackTexture() {
+  const id='vault-amber';
+  const cached=IMAGE_CACHE.get(id);
+  if (cached) return cached;
+  const canvas=document.createElement('canvas');
+  canvas.width=512;
+  canvas.height=716;
+  const ctx=canvas.getContext('2d')!;
+  ctx.translate(256,358);
+  const lacquer=ctx.createRadialGradient(0,0,12,0,0,430);
+  lacquer.addColorStop(0,'#9f4313');
+  lacquer.addColorStop(.55,'#5b1e0c');
+  lacquer.addColorStop(1,'#220a07');
+  ctx.fillStyle=lacquer;
+  ctx.fillRect(-256,-358,512,716);
+  ctx.strokeStyle='#ffe29b';
+  for(const d of [9,19,27,49]) {
+    ctx.lineWidth=d===19?7:2;
+    ctx.strokeRect(d-256,d-358,512-2*d,716-2*d);
+  }
+  // 四角卷叶和中心玫瑰窗都以牌心为基点。
+  for (const x of [-1,1]) for(const y of [-1,1]) {
+    ctx.save();
+    ctx.scale(x,y);
+    for(let i=0;i<6;i++){
+      ctx.beginPath();
+      ctx.moveTo(0,302-12*i);
+      ctx.bezierCurveTo(122,297-12*i,194-13*i,247,197-13*i,72);
+      ctx.stroke();
+    }
+    ctx.font='78px serif';
+    ctx.fillStyle='#ffcf73';
+    ctx.fillText('♦',150,294);
+    ctx.restore();
+  }
+  for(let i=0;i<24;i++){
+    ctx.rotate(Math.PI/12);
+    ctx.beginPath();
+    ctx.ellipse(0,102,23,87,0,0,Math.PI*2);
+    ctx.stroke();
+  }
+  ctx.fillStyle='#ffda85';
+  ctx.fillRect(-21,-21,42,42);
+  const tex=new THREE.CanvasTexture(canvas);
+  tex.name=id;
+  tex.colorSpace=THREE.SRGBColorSpace;
+  tex.anisotropy=8;
+  IMAGE_CACHE.set(id,tex);
+  return tex;
 }

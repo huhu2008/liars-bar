@@ -9,7 +9,13 @@ export type ModelKey = 'fox' | 'raven' | 'boar' | 'cat' | 'mage' | 'rogue';
 
 /** 选角与牌桌分别加载同一轮原画还原的站姿和坐姿资产。 */
 export function characterModelPath(species: ModelKey, seated: boolean): string {
-  return seated ? `seated/${species}-table-v5` : `preview/${species}-art-v2`;
+  // 只请求当前视角对应的一个版本，原始 GLB 留作离线编辑源。
+  if (seated) return `seated/${species}-table-v${species === 'rogue' ? 15 : species === 'raven' ? 8 : species === 'cat' ? 6 : 7}-packed`;
+  if (species === 'rogue') return 'preview/rogue-art-v4-packed';
+  // 其余三款站姿已用 Draco 压缩，追加 Meshopt 收益不足 1%。
+  if (species === 'boar') return 'preview/boar-art-v3-packed';
+  const packed = species === 'mage';
+  return `preview/${species}-art-v2${packed ? '-packed' : ''}`;
 }
 
 export interface StandeeSpec {

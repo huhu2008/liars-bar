@@ -3,10 +3,12 @@
  * 由 scripts/gen-vo-qwen.py 生成，缺文件时 voice 层会自动退回 TTS。
  */
 
+import encounters from './encounterLines.json';
+import type {Night} from '../vault';
 import { asset } from './assetPath';
 
 const VO = asset('vo-qwen');
-const MAX_ROUND = 20;
+export const MAX_ROUND = 40;
 
 export interface Cue {
   text: string;
@@ -17,11 +19,26 @@ function cue(text: string, audio: string | null): Cue {
   return { text, audio };
 }
 
-/** 轮次播报：超过预录范围就只给文本，交给 TTS */
+/** 长局超过四十轮后播通用录音，轮次数字仍由桌面显示。 */
 export function roundCue(n: number): Cue {
   return n >= 1 && n <= MAX_ROUND
     ? cue(`第 ${n} 轮。`, `${VO}/narrator_round_${n}.mp3`)
-    : cue(`第 ${n} 轮。`, null);
+    : cue('下一轮，重新发牌。', `${VO}/narrator_round_next.mp3`);
+}
+
+// 新事件暂用文字及设备朗读，不向本地包请求不存在的录音。
+const nightWords: Partial<Record<Night, string>> = {
+  death:'死神降临。本轮大小王都不能替你作证。',
+  twin:'真假难辨。这一轮有两个点数算真。',
+  greed:'贪婪之夜。除非只剩一张，每手至少出两张。',
+  blood:'血色赌局。骗过去赚筹码，被抓就得付钱。'
+};
+
+/** 旧事件保留已录制的旁白；白名单外的值不生成路径也不朗读。 */
+export function encounterCue(id: string): Cue | null {
+  if (Object.hasOwn(nightWords,id)) return {text:nightWords[id as Night]!,audio:null};
+  if (!Object.prototype.hasOwnProperty.call(encounters,id)) return null;
+  return cue(encounters[id as keyof typeof encounters], `${VO}/narrator_encounter_${id}.mp3`);
 }
 
 export function rankCue(rank: string): Cue {
@@ -43,14 +60,22 @@ export const NARRATOR_CUES = {
   voiceOff: cue('语音已关闭。', `${VO}/narrator_voice_off_0.mp3`),
 };
 
-/** 赢家播报：4 个角色名 + 「有人」 */
+/** 赢家播报：6 个角色名 + 「有人」 */
 export function winnerCue(id: string | null, name: string): Cue {
-  const key = id && ['fox', 'raven', 'boar', 'cat'].includes(id) ? id : 'someone';
+  const key = id && ['fox', 'raven', 'boar', 'cat', 'mage', 'rogue'].includes(id) ? id : 'someone';
   return cue(`${name}，是最后一个活着的人。`, `${VO}/narrator_win_0_${key}.mp3`);
 }
 
 /** 翻牌结算的旁白：直接报出出牌人的名字，不用「他」指代 */
 export const REVEAL_CUES: Record<string, { lie: Cue; truth: Cue }> = {
+  mage: {
+    lie: cue('老法师·奥登撒谎了。', `${VO}/narrator_lie_mage.mp3`),
+    truth: cue('老法师·奥登说的是真的。', `${VO}/narrator_truth_mage.mp3`),
+  },
+  rogue: {
+    lie: cue('浪人·希拉撒谎了。', `${VO}/narrator_lie_rogue.mp3`),
+    truth: cue('浪人·希拉说的是真的。', `${VO}/narrator_truth_rogue.mp3`),
+  },
   fox: {
     lie: cue('狡狐·维克斯撒谎了。', `${VO}/narrator_lie_fox.mp3`),
     truth: cue('狡狐·维克斯说的是真的。', `${VO}/narrator_truth_fox.mp3`),

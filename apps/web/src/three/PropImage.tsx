@@ -89,7 +89,8 @@ export function PropImage(props: Parameters<typeof ImageProp>[0]) {
   const filename = props.src.split('?')[0]?.split('/').pop() ?? '';
   const model = PROP_MODELS[filename];
   if (!model) return <ImageProp {...props} />;
-  const fallback = <ImageProp {...props} position={[0, 0, 0]} tilt={0} />;
+  // 椅子由座面定位，桌上物品由底面定位，回退图片也要贴住桌布。
+  const fallback = <ImageProp {...props} position={[0, filename === 'chair.png' ? 0 : props.size / 2, 0]} />;
   return (
     <PropModelAtPosition model={model} props={props} fallback={fallback} />
   );
@@ -98,9 +99,9 @@ export function PropImage(props: Parameters<typeof ImageProp>[0]) {
 /** 让模型沿用图片道具的世界坐标和倾斜角度。 */
 function PropModelAtPosition({ model, props, fallback }: { model: string; props: Parameters<typeof ImageProp>[0]; fallback: React.ReactNode }) {
   return (
-    <group position={props.position} rotation={[props.tilt ?? 0, 0, 0]}>
+    <group position={props.position}>
       {/* 筹码是薄片，按高度缩放会把直径放大数十倍；尺寸表示其桌面宽度。 */}
-      <PropModel src={model} size={props.size} dimension={model === 'chip-trial.glb' ? 'width' : 'height'} fallback={fallback} />
+      <PropModel src={model} size={props.size} anchor={model === 'chair-prototype-trial.glb' ? 'center' : 'base'} tilt={props.tilt} dimension={model === 'chip-trial.glb' || model === 'cartridge-trial.glb' ? 'width' : 'height'} fallback={fallback} />
     </group>
   );
 }

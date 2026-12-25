@@ -1,0 +1,13 @@
+/* 焦点保持在牌桌中央，只虚化外围，HUD 和牌面保持清晰。 */
+.drama-focus { background:radial-gradient(ellipse at 50% 56%,transparent 32%,#19090655 72%,#070301a6); }
+.focus-deep { backdrop-filter:blur(2.5px); mask-image:radial-gradient(ellipse at 50% 58%,transparent 36%,#000 82%); }
+.bluff-glint { position:absolute;bottom:4%;left:28%;width:44%;height:20%;border-radius:50%;background:radial-gradient(ellipse,#ffd48347,transparent 68%);animation:bluff-light 1.1s ease-out both; }
+@keyframes bluff-light {0%,100%{opacity:0} 25%{opacity:1;transform:translateY(-6%)}}
+.victory-coins i { position:absolute;top:-32px;width:17px;height:17px;border-radius:50%;border:2px solid #e2ac56;box-shadow:inset 0 0 0 2px #714016,1px 2px 0 #6b390c;background:linear-gradient(130deg,#fff4a7,#c87e24 55%,#ffdc70);animation:coin-drop linear both; }
+@keyframes coin-drop {from{transform:translateY(0) rotateY(0) rotate(0)}to{transform:translateY(112dvh) rotateY(1080deg) rotate(245deg)}}
+.fx-paused * {animation-play-state:paused}
+.contract-stamp { position:relative;animation:stamp-hit .38s ease-out both; }
+.contract-stamp::after {content:'';position:absolute;inset:-12px;background:radial-gradient(ellipse,#9e251c75,transparent 69%);animation:ink-bloom .65s ease-out both;}
+@keyframes stamp-hit {0%{opacity:0;transform:scale(1.75) rotate(-16deg)}55%{opacity:1;transform:scale(.94)}100%{transform:scale(1)}}
+@keyframes ink-bloom {0%,45%{opacity:0;transform:scale(.3)}60%{opacity:1}100%{opacity:0;transform:scale(1.55)}}
+@media(prefers-reduced-motion:reduce){.victory-coins i,.contract-stamp,.contract-stamp::after{animation:none}}

@@ -1,3 +1,6 @@
+import { useTempo, setTempo } from '../tempo';
+import { setQuality, useQuality } from '../quality';
+import { setFx, useFx } from '../fx';
 import { setTableSettingsOpen } from '../gameClock';
 import { ModalDialog } from './ModalDialog';
 import { useLayoutEffect, useState } from 'react';
@@ -9,6 +12,10 @@ import { useGame } from '../store';
  * 入口在选角页和牌桌右上角都有，改动即时生效并持久化。
  */
 export function SettingsPanel({ compact = false }: { compact?: boolean }) {
+  const tempo = useTempo();
+  const quality = useQuality();
+  const level = useFx(true);
+  const effective = useFx();
   const [open, setOpen] = useState(false);
   const volume = useGame((s) => s.volume);
   const setVolume = useGame((s) => s.setVolume);
@@ -49,7 +56,7 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       {open && (
         <ModalDialog label="游戏设置" className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4" onClose={() => setOpen(false)}>
           <div
-            className="w-full max-w-sm rounded-xl border border-brass-500/25 bg-[#140b07] p-5"
+            className="max-h-[90dvh] overflow-y-auto w-full max-w-sm rounded-xl border border-brass-500/25 bg-[#140b07] p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-4 flex items-baseline justify-between">
@@ -64,6 +71,39 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
               </button>
             </div>
 
+            <fieldset className="mb-4">
+              <legend className="mb-2 text-xs text-amber-200/80">特效强度</legend>
+              <div className="grid grid-cols-3 gap-2">
+                {([0, .5, 1] as const).map((value, i) => (
+                  <button key={value} type="button" aria-pressed={level === value}
+                    className={level === value ? 'btn-brass' : 'btn-ghost'}
+                    onClick={() => setFx(value)}>{['关闭', '减弱', '完整'][i]}</button>
+                ))}
+              </div>
+              {effective !== level && <p className="mt-1 text-xs text-amber-100/70">系统已开启减少动态效果，实际使用减弱档。</p>}
+            </fieldset>
+            <fieldset className="mb-4">
+              <legend className="mb-2 text-xs text-amber-200/80">牌桌画质</legend>
+              <div className="grid grid-cols-4 gap-2">
+                {(['auto', 'low', 'balanced', 'high'] as const).map((mode, i) => (
+                  <button key={mode} type="button" aria-pressed={quality === mode}
+                    className={quality === mode ? 'btn-brass' : 'btn-ghost'}
+                    onClick={() => setQuality(mode)}>{['自动', '省电', '均衡', '高画质'][i]}</button>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-amber-100/70">{quality === 'auto' ? '根据设备和帧耗时调整画质。' : '画质已锁定，模型精度下次载入时生效。'}</p>
+            </fieldset>
+            <fieldset className="mb-4">
+              <legend className="mb-2 text-xs text-amber-200/80">演出节奏</legend>
+              <div className="grid grid-cols-3 gap-2">
+                {(['standard','immersive','quick'] as const).map((value,i)=>
+                  <button type="button" key={value} aria-pressed={tempo===value}
+                    className={tempo===value?'btn-brass':'btn-ghost'} onClick={()=>setTempo(value)}>
+                    {['标准','沉浸','快速'][i]}
+                  </button>)}
+              </div>
+              <p className="mt-1 text-xs text-amber-100/70">{tempo==='quick'?'缩短等待，略过重复闲聊。':tempo==='immersive'?'完整对白和开场运镜。':'对白与动作并行，连局减少重复。'}点桌面空白处可跳过闲聊。</p>
+            </fieldset>
             {/* 音量 */}
             <div className="mb-4">
               <div className="mb-1.5 flex items-baseline justify-between">

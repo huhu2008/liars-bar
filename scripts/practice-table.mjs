@@ -27,7 +27,8 @@ try {
 
     // 先完整玩两次，确保重复练习仍按固定种子发 K 与王牌。
     for (let run = 0; run < 2; run++) {
-      await dialog.getByRole('button', { name: /^K/ }).first().click();
+      // 牌面插画的无障碍名称由花色和点数组成。
+      await dialog.getByRole('button', { name: /^[♠♥♦♣]K$/ }).first().click();
       await bluff.click();
       assert.equal(await dialog.getByAltText('赖子').count(), 0);
       await dialog.getByRole('button', { name: '质疑鸦先生' }).click();

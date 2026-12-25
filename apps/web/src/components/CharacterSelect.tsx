@@ -1,15 +1,20 @@
+import { DiceTable } from './DiceTable';
+import { MODES } from '../data/modes';
 import './CharacterSelect.css';
-import clsx from 'clsx';
+import { CareerButton } from './CareerButton';
+import { MatchSetup } from './MatchSetup';
+import { type MatchConfig, LEVELS, STANDARD_MATCH, normalizeConfig } from '../data/matchSetup';
+
 import { preloadAudio, voice } from '../audio';
 import { asset } from '../data/assetPath';
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AboutPanel } from './AboutPanel';
-import { AudioLibrary } from './AudioLibrary';
+const AudioLibrary=lazy(()=>import('./AudioLibrary').then(m=>({default:m.AudioLibrary})));
 import { SettingsPanel } from './SettingsPanel';
 import { RulesPanel } from './RulesPanel';
-import { PracticeTable } from './PracticeTable';
+const PracticeTable=lazy(()=>import('./PracticeTable').then(m=>({default:m.PracticeTable})));
 import { CHARACTERS, pickLineCue, type Character } from '../data/characters';
-import { MAX_PLAYERS, MIN_PLAYERS, clearSave, loadSave, useGame } from '../store';
+import { clearSave, loadSave, useGame } from '../store';
 // 预览与牌桌各自按需加载，让选角交互先于 WebGL 可用。
 // 由 Vite 为模型头像生成内容指纹，更新后浏览器会请求对应的新图片。
 const rosterPortraits = import.meta.glob<string>('../assets/roster/*.webp', { eager: true, import: 'default' });
@@ -17,11 +22,14 @@ const rosterPortraits = import.meta.glob<string>('../assets/roster/*.webp', { ea
 const AnimalPreview = lazy(() => import('../three/AnimalPreview'));
 
 /** WebGL 或模型加载失败时保留当前立绘，切换角色后重新尝试。 */
-class PreviewBoundary extends Component<{ characterId: string; children: ReactNode }, { failed: boolean }> {
+class PreviewBoundary extends Component<{ characterId: string; onFailure: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
 
   /** 将预览错误限制在画布内，旁边的选角按钮仍然可用。 */
   static getDerivedStateFromError() { return { failed: true }; }
+
+  /** 画布完成首帧后若渲染失败，重新显示底层立绘。 */
+  componentDidCatch() { this.props.onFailure(); }
 
   /** 另一名角色的资源可以独立加载。 */
   componentDidUpdate(previous: Readonly<{ characterId: string }>) {
@@ -69,9 +77,13 @@ export function CharacterSelect() {
   const chooseCharacter = useGame((s) => s.chooseCharacter);
   // 名册只锁定能实际恢复的对局，并以存档中的人数和角色展示续局信息。
   const [saved, setSaved] = useState(loadSave);
+  const currentConfig = useGame(s => s.matchConfig);
+  // 旧模式只从存档继续，结束后默认回到经典牌桌。
+  const [config,setConfig]=useState<MatchConfig>(currentConfig.mode||currentConfig.daily?STANDARD_MATCH:currentConfig);
+  const [setup,setSetup]=useState<'normal'|'daily'|'underground'|null>(null);
   const [picked, setPicked] = useState(saved?.characterId ?? currentId);
   const newPlayerCount = useGame((s) => s.playerCount);
-  const playerCount = saved?.playerCount ?? newPlayerCount;
+  const playerCount=saved?.playerCount??newPlayerCount;
   const resumeSaved = useGame((s) => s.resumeSaved);
   const saveInfo = saved && { name: CHARACTERS.find(c => c.id === saved.characterId)!.name, round: saved.game.round };
   const hasSave = !!saveInfo;
@@ -105,6 +117,7 @@ export function CharacterSelect() {
     selectedId.current = character.id;
     setVisibleModel(null);
     setPicked(character.id);
+    setConfig(normalizeConfig(config, character.id, playerCount));
   };
 
   /** 只接收当前选择的就绪通知，保持选角与入座按钮指向同一角色。 */
@@ -130,6 +143,13 @@ export function CharacterSelect() {
             <span className="roster-brand-mark" aria-hidden="true">♠</span>
             <div><p lang="en">LIAR’S BAR</p><h1>骗子酒馆</h1></div>
           </div>
+          <nav className="roster-match" aria-label="选择玩法">
+            {saved?<span className="text-brass-300">{saved.matchConfig.daily?'每日挑战':saved.matchConfig.mode?MODES[saved.matchConfig.mode]:'骗子牌桌'} · 第 {saved.game.round} 轮</span>:<>
+              <button type="button" className="lobby-choice" aria-pressed="true" onClick={()=>{voice.stop();setSetup('normal')}}>骗子牌桌</button>
+              <DiceTable className="lobby-choice" hero={pickedCharacter.id}/>
+              <button type="button" className="lobby-choice" onClick={()=>{voice.stop();setSetup('underground')}}>地下酒馆</button>
+            </>}
+          </nav>
           <div className="roster-tools">
             <AudioLibraryButton onOpen={() => { voice.stop(); setOstOpen(true); }} />
             <SettingsPanel />
@@ -137,12 +157,19 @@ export function CharacterSelect() {
           </div>
         </header>
 
-        {practiceOpen && <PracticeTable onClose={() => setPracticeOpen(false)} />}
-        {ostOpen && <AudioLibrary onClose={() => setOstOpen(false)} />}
+        {setup && <MatchSetup underground={setup==='underground'} daily={setup === 'daily'} human={picked} count={playerCount} config={config}
+          onClose={() => setSetup(null)}
+          onApply={(n, next) => { setPlayerCount(n); setConfig(next); setSetup(null); }} />}
+        {practiceOpen && <Suspense fallback={null}><PracticeTable onClose={() => setPracticeOpen(false)} /></Suspense>}
+        {ostOpen && <Suspense fallback={null}><AudioLibrary onClose={() => setOstOpen(false)} /></Suspense>}
 
         <main className="roster-layout">
           <section className="roster-list" aria-label="选择角色">
-            <h2 className="roster-list-title">选择角色</h2>
+            <div className="lobby-shelf">
+              <h2 className="roster-list-title">选择角色</h2>
+              {!saved&&<button type="button" onClick={()=>{voice.stop();setSetup('daily')}}>酒馆悬赏</button>}
+              <CareerButton/>
+            </div>
             <div className="roster-cards">
               {CHARACTERS.map((c) => {
                 const active = c.id === picked;
@@ -177,11 +204,12 @@ export function CharacterSelect() {
                 <div className="roster-stage-label"><strong>{pickedCharacter.name}</strong><span>{pickedCharacter.title}</span></div>
                 <div className="roster-stage-model">
                   <img className="absolute inset-0 h-full w-full object-contain p-2"
+                    hidden={visibleModel === pickedCharacter.id}
                     src={rosterPortraits[`../assets/roster/${pickedCharacter.species}-standing.webp`]} alt={pickedCharacter.name} />
                   {loadPreview && (
-                    <PreviewBoundary characterId={pickedCharacter.id}>
+                    <PreviewBoundary characterId={pickedCharacter.id} onFailure={() => setVisibleModel(null)}>
                       <Suspense fallback={null}>
-                        <div className="absolute inset-0" style={{ opacity: visibleModel === pickedCharacter.id ? 1 : 0 }}>
+                        <div className="absolute inset-0" style={{ visibility: visibleModel === pickedCharacter.id ? 'visible' : 'hidden' }}>
                           <AnimalPreview character={pickedCharacter} replay={replay} onReady={markPreviewReady} />
                         </div>
                       </Suspense>
@@ -222,39 +250,9 @@ export function CharacterSelect() {
                   「{pickedCharacter.lines.signature[0]}」
                 </p>
 
-                <div className="mt-4">
-                  <div className="mb-1.5 flex items-center justify-between text-[10px] text-amber-200/40">
-                    <span>桌上人数</span>
-                    <span>
-                      {playerCount} 人 · 你 + {playerCount - 1} 个对手
-                    </span>
-                  </div>
-                  <div className="grid grid-flow-col auto-cols-fr gap-1">
-                    {Array.from({ length: MAX_PLAYERS - MIN_PLAYERS + 1 }).map((_, i) => {
-                      const n = MIN_PLAYERS + i;
-                      const active = n === playerCount;
-                      return (
-                        <button
-                          key={n}
-                          type="button"
-                          disabled={hasSave}
-                          onClick={() => setPlayerCount(n)}
-                          className={clsx(
-                            'rounded-md py-1.5 text-[12px] transition-colors',
-                            active
-                              ? 'bg-brass-500 font-medium text-[#201207]'
-                              : 'border border-amber-900/50 bg-black/25 text-amber-100/70 hover:border-amber-700/70',
-                          )}
-                        >
-                          {n}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-1.5 text-[10px] leading-snug text-amber-200/30">
-                    座位随人数重排，牌数不变（每人 5 张），人越多桌越挤、轮得越慢。
-                  </p>
-                </div>
+                {!saved&&<button type="button" className="lobby-config" onClick={()=>setSetup('normal')}>
+                  <span>牌桌设置</span><span>{playerCount} 人 · {LEVELS[config.difficulty]} · {config.seconds??30} 秒{config.highRisk?' · 双弹':''}　›</span>
+                </button>}
 
                 <button type="button" className="mt-3 w-full rounded-lg border border-brass-500/45 bg-brass-500/10 py-2 text-sm text-brass-300" onClick={() => { voice.stop(); setPracticeOpen(true); }}>
                   两分钟练习桌
@@ -302,9 +300,9 @@ export function CharacterSelect() {
                   <button
                     type="button"
                     className="btn-brass hidden w-full py-2.5 lg:block"
-                    onClick={() => chooseCharacter(pickedCharacter.id, playerCount)}
+                    onClick={() => chooseCharacter(pickedCharacter.id, playerCount, config)}
                   >
-                    以「{pickedCharacter.name}」入座
+                    {'以「' + pickedCharacter.name + '」入座'}
                   </button>
                 )}
               </div>
@@ -319,7 +317,7 @@ export function CharacterSelect() {
         <button
           type="button"
           className="btn-brass w-full py-2.5 text-[14px]"
-          onClick={hasSave ? continueGame : () => chooseCharacter(pickedCharacter.id, playerCount)}
+          onClick={hasSave ? continueGame : () => chooseCharacter(pickedCharacter.id, playerCount, config)}
         >
           {hasSave ? `接着打这一局 · ${pickedCharacter.name}` : `以「${pickedCharacter.name}」入座 · ${playerCount} 人`}
         </button>

@@ -1,3 +1,13 @@
+import { TableContacts } from './TableContacts';
+import { decor } from '../vault';
+import { dangerTurn, lastCard } from '../data/dramaCues';
+import { Equipped } from './collectionMaterials';
+import { loadCareer } from '../career';
+import { updateSeatPan } from '../audio/seatAudio';
+import { useFx } from '../fx';
+import { PlayerToast } from './signatureEffects';
+import { TavernLife } from './TavernLife';
+import { FireLight, RainWall, StageLights } from './StageLights';
 import { gameNow, onGameVisibility, setGameTimeout, clearGameTimeout, type GameTimer } from '../gameClock';
 import type { PlayerView } from '@liars/engine';
 import { asset } from '../data/assetPath';
@@ -7,11 +17,13 @@ import { useTexture } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { Character } from '../data/characters';
+import { readFeelings, readComposure } from './tableEmotion';
 import { readTableReaction } from './tableReaction';
 import { Actor, type Mood } from './Animal';
-import { Revolver } from './RevolverImg';
+import { SelfGun } from './SelfGun';
+import { applyShotImpulse } from './shotMotion';
 import { Card3D } from './Card3D';
-import { characterBackTexture, jokerTexture } from './cardTextures';
+import { amberBackTexture, characterBackTexture, jokerTexture, sealBackTexture } from './cardTextures';
 import { PlayedCard } from './PlayedCard';
 import { SelfPlayedCard, type HandCardPose } from './SelfPlayedCard';
 import { CollectCards } from './CollectCards';
@@ -19,29 +31,31 @@ import { PropImage } from './PropImage';
 import { PropModel } from './PropModel';
 import { PlayerCardGrip } from './PlayerCardGrip';
 import { sfx } from '../audio/sfx';
-import { SPEED, useGame } from '../store';
+import { immersive, quickMode } from '../tempo';
+import { SPEED, useGame, skipChatter } from '../store';
 import { feltTexture } from './cardTextures';
 import { dotTexture, fadeTexture, glowTexture, shaftTexture, woodTexture } from './sceneTextures';
 
 const TABLE_IMG = asset('assets/table/felt-tile.jpg');
-import { TABLE_RADIUS as TABLE_R, TABLE_TOP, CARD_SURFACE_Y, DECK_CENTER, CARD_W, CARD_D, CARD_T, cardHalfHeight, tableCardSlot } from './constants';
+import { TABLE_RADIUS as TABLE_R, FLOOR_Y, TABLE_TOP, CARD_SURFACE_Y, DECK_CENTER, CARD_W, CARD_D, CARD_T, cardHalfHeight, tableCardSlot } from './constants';
 import { CHARACTER_STANDEES } from './models';
 import { OpponentCard, type PlayingHand } from './OpponentCard';
 import { OpponentGun } from './OpponentGun';
 import { FAN, HALF, fanAngle, fanBase, fanPoint } from './handLayout';
 
-// 座位半径：之前 2.95 在桌子外侧，4 人局两侧的角色半个身子会出画。
-// 收到 2.55 让他们靠近桌心，同时保持和桌子边缘有接触感。
-const SEAT_R = 2.55;
+// 保留原四人座距。缩小桌沿后也不移动玩家视点和左右对手。
+const SEAT_R = 2.35;
 // 正常坐姿与对席接近平视，横屏用较窄视野读脸，竖屏保留桌中央三张牌的宽度。
 const CAM_FOV = 53;
-const EYE_HEIGHT = 1.24;
+const EYE_HEIGHT = 1.35;
 const EYE_RADIUS_OFFSET = 0.12;
-const REST_PITCH = -0.245;
+const REST_PITCH = -0.22;
 
-/** 保证窄屏的水平视野仍能容纳落牌区，横屏则按自然座距构图。 */
-function tableFov(aspect: number) {
-  return Math.max(CAM_FOV, THREE.MathUtils.radToDeg(2 * Math.atan(.48 / aspect)));
+/** 竖屏限制纵向广角，横屏保留自然视野。屏幕变化只影响镜头，不挪动桌椅。 */
+function tableFov(aspect: number, total: number) {
+  const landscape = total === 4 ? THREE.MathUtils.smoothstep(aspect, 1, 1.34) : 0;
+  const halfWidth = THREE.MathUtils.lerp(.48, Math.min(1.02, aspect * .69), landscape);
+  return THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(halfWidth / aspect)), CAM_FOV, 80);
 }
 // 只有显式请求卡牌坐标的自动化页面才逐帧遍历场景。
 const ENABLE_SCENE_PROBE = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('probe') === '1';
@@ -62,7 +76,7 @@ function seatAngle(offset: number, total: number) {
 }
 
 /** 将围桌角度转换为场景位置，可从任意玩家的座位观察。 */
-function seatPos(seat: number, total: number, radius = SEAT_R, viewer = 0): [number, number, number] {
+function seatPos(seat: number, total: number, radius: number, viewer: number): [number, number, number] {
   const angle = Math.PI / 2 - viewer * 2 * Math.PI / Math.max(total, 2) - seatAngle(seat - viewer, total);
   return [Math.cos(angle) * radius, 0, Math.sin(angle) * radius];
 }
@@ -73,12 +87,37 @@ function seatPos(seat: number, total: number, radius = SEAT_R, viewer = 0): [num
 
 const SEAT_TOKENS: Record<string, { src: string; size: number }> = {
   fox: { src: asset('assets/props/chip.png'), size: 0.17 },     // 狡狐：随手转的筹码
-  raven: { src: asset('assets/props/bullet.png'), size: 0.19 }, // 鸦先生：一颗子弹
-  boar: { src: asset('assets/props/mug.png'), size: 0.21 },     // 屠夫：喝了一半的酒杯
-  cat: { src: asset('assets/props/die.png'), size: 0.15 },      // 小猫：她自己的骰子
+  raven: { src: asset('assets/props/bullet.png'), size: 0.135 }, // 鸦先生：一颗子弹
+  cat: { src: asset('assets/props/die.png'), size: 0.094 },     // 小猫：她自己的骰子
 };
 
+/** 小猫的信物单独定位，模型和桌面接触影一起转动。 */
+function LuckyDie({hand,position}:{hand:PlayingHand;position:[number,number,number]}) {
+  const die=useRef<THREE.Group>(null);
+  useEffect(()=>{
+    const node=die.current;
+    if(!node)return;
+    hand.luckyDie=node;
+    return ()=>{if(hand.luckyDie===node)delete hand.luckyDie};
+  },[hand]);
+  // 离爪后独立走完短抛物线。即使质疑、出牌或离座打断骨骼，骰子仍会落桌。
+  useFrame((_,dt)=>{
+    const node=die.current;
+    if(!node || node.userData.flight===undefined)return;
+    const u=Math.min(1,node.userData.flight+Math.min(dt,.06)/.32);
+    node.position.y=TABLE_TOP+.122*4*u*(1-u);
+    node.rotation.y=node.userData.startYaw+Math.PI*2*u;
+    if(u===1)delete node.userData.flight;
+    else node.userData.flight=u;
+  },-1.5);
+  return <group ref={die} name="CatLuckyDie" position={position}>
+    <PropImage src={SEAT_TOKENS.cat!.src} size={SEAT_TOKENS.cat!.size} position={[0,0,0]} />
+  </group>;
+}
+
+/** 信物沿持有者的座位坐标布置。 */
 function SeatToken({
+  hand,
   seat,
   total,
   radius,
@@ -89,17 +128,27 @@ function SeatToken({
   total: number;
   radius: number;
   viewer: number;
+  hand: PlayingHand;
   character: Character;
 }) {
   const token = SEAT_TOKENS[character.id];
   if (!token) return null;
+  if(character.id==='cat'){
+    // 前景避开手牌扇，旁座落在空闲爪可及的桌沿内侧。
+    const self=seat===viewer;
+    const [x,,z]=seatPos(seat,total,1,viewer);
+    const r=self ? .97 : Math.min(1.97,radius-.38),side=self ? -.78 : .32;
+    return <LuckyDie hand={hand} position={[x*r-z*side,TABLE_TOP,z*r+x*side]}/>;
+  }
   // 放在座位靠桌内侧，稍微偏移避免和手牌重合
-  const pos = seatPos(seat, total, radius - 0.62, viewer);
+  const pos = seatPos(seat, total, Math.min(TABLE_R * .65, radius - .72), viewer);
+  // 沿桌沿错开半个杯身，避免从玩家视角把桌前的牌摞挡住。
+  const lateral = .29 / Math.hypot(pos[0], pos[2]);
   return (
     <PropImage
       src={token.src}
       size={token.size}
-      position={[pos[0], TABLE_TOP + token.size * 0.35, pos[2]]}
+      position={[pos[0] - pos[2] * lateral, TABLE_TOP, pos[2] + pos[0] * lateral]}
       opacity={0.95}
     />
   );
@@ -213,20 +262,32 @@ function FirstPersonCamera({
   seatRadius,
   resetSignal,
   focusSeat,
+  push,
 }: {
   seat: number;
   total: number;
   seatRadius: number;
   resetSignal: number;
   focusSeat: number | null;
+  push: number;
 }) {
   const { camera, gl } = useThree();
   // 转到最侧面的对手后再留少量余量，避免桌面和其他玩家全部移出画面。
   const sideYaw = Math.max(0.42, ...Array.from({ length: total - 1 }, (_, i) => Math.abs(opponentYaw(i + 1, total, seatRadius)) + 0.1));
+  // 减少动态效果时固定眼位，保留玩家主动环视。
+  const fx = useFx();
+  const steady = fx !== 1;
+  const forward = useRef(0);
+  const seatSources = useMemo(() => Array.from({length:total}, (_, i) =>
+    seatPos(i, total, seatRadius, seat)), [seat, total, seatRadius]);
   const yaw = useRef(0);
   const pitch = useRef(REST_PITCH);
   const target = useRef({ yaw: 0, pitch: REST_PITCH });
   const manuallyLooking = useRef(false);
+  // 首次入座从稍远、稍高的视角推近，读档和回合切换不重播。
+  const entrance=useRef(useGame.getState().game.round===1 && useGame.getState().dealSignal<1 && !quickMode() ? 1 : 0);
+  const duration=useRef(immersive()?2.45:1.45);
+  const velocity = useRef({ yaw: 0, pitch: 0 });
   useEffect(() => {
     const el = gl.domElement;
     let pointer: number | null = null;
@@ -247,6 +308,12 @@ function FirstPersonCamera({
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       if (!dragging && Math.hypot(dx, dy) <= 6) return;
+      // 拖动从当前画面开始，清掉事件转头尚未走完的距离。
+      if (!dragging) {
+        target.current = { yaw: yaw.current, pitch: pitch.current };
+        velocity.current = { yaw: 0, pitch: 0 };
+      }
+      entrance.current=0;
       dragging = true;
       manuallyLooking.current = true;
       lastX = e.clientX;
@@ -261,7 +328,13 @@ function FirstPersonCamera({
     };
     /** 只有正在控制镜头的指针抬起或取消时才结束拖动。 */
     const end = (e: PointerEvent) => {
-      if (pointer === e.pointerId) resetDrag();
+      if (pointer !== e.pointerId)return;
+      // 轻点背景才略过，滑牌、拖动镜头、点面板都不会跳过判罚。
+      if(!dragging && e.type==='pointerup' && e.target===el){
+        if(entrance.current>0) entrance.current=0;
+        else skipChatter();
+      }
+      resetDrag();
     };
 
     const unsubscribe = onGameVisibility(paused => { if (paused) resetDrag(); });
@@ -289,34 +362,72 @@ function FirstPersonCamera({
   // 玩家手动观察时，事件不能覆盖他已选的朝向。
   useEffect(() => {
     if (manuallyLooking.current) return;
-    if (focusSeat === null) {
+    if (steady || focusSeat === null) {
       // 焦点解除后要回正，否则结算完镜头一直歪在受罚者的方向
       target.current = { yaw: 0, pitch: REST_PITCH };
       return;
     }
     // 自动转向和手动转头使用同一个眼位，两侧邻座都能落在画面中央。
     target.current = { yaw: opponentYaw(focusSeat - seat, total, seatRadius), pitch: -0.2 };
-  }, [focusSeat, seat, total, seatRadius]);
+  }, [focusSeat, seat, total, seatRadius, steady]);
 
   useFrame((state, delta) => {
-    const k = 1 - Math.pow(0.002, Math.min(delta, 0.05));
-
-    yaw.current += (target.current.yaw - yaw.current) * k;
-    pitch.current += (target.current.pitch - pitch.current) * k;
+    // 临界阻尼保留连续事件之间的转速，手动响应更快，自动回正更缓。
+    const dt = Math.min(delta, .05);
+    const rate = manuallyLooking.current ? 24 : target.current.yaw === 0 ? 8 : 12;
+    const decay = Math.exp(-rate * dt);
+    for (const axis of ['yaw', 'pitch'] as const) {
+      const value = axis === 'yaw' ? yaw : pitch;
+      const offset = value.current - target.current[axis];
+      const impulse = (velocity.current[axis] + rate * offset) * dt;
+      value.current = target.current[axis] + (offset + impulse) * decay;
+      velocity.current[axis] = (velocity.current[axis] - rate * impulse) * decay;
+    }
 
     const theta = Math.PI / 2 - (seat * 2 * Math.PI) / Math.max(total, 2);
-    const radius = seatRadius + EYE_RADIUS_OFFSET; // 坐在椅沿，视点略高于桌面
-    const bob = Math.sin(state.clock.elapsedTime * 0.8) * 0.004;
-    camera.position.set(Math.cos(theta) * radius, EYE_HEIGHT + bob, Math.sin(theta) * radius);
+    entrance.current=steady ? 0 : Math.max(0,entrance.current-dt*SPEED/duration.current);
+    const intro=THREE.MathUtils.smoothstep(entrance.current,0,1);
+    const radius = seatRadius + EYE_RADIUS_OFFSET + intro*.54; // 坐在椅沿，视点略高于桌面
+    // 快速转头时压低呼吸幅度，横向移动沿座位切线，不改变视野角。
+    const time = state.clock.elapsedTime;
+    const quiet = steady ? 0 : 1 / (1 + 12 * Math.abs(target.current.yaw - yaw.current));
+    const bob = quiet * .004 * Math.sin(1.24 * time + .26 * Math.sin(.48 * time));
+    const drift = quiet * .003 * Math.sin(.71 * time) * Math.sin(.37 * time);
+    camera.position.set(Math.cos(theta) * radius - Math.sin(theta) * drift, EYE_HEIGHT + bob + intro*.28, Math.sin(theta) * radius + Math.cos(theta) * drift);
     camera.rotation.order = 'YXZ';
-    camera.rotation.set(pitch.current, Math.PI / 2 - theta + yaw.current, 0);
+    // 横屏矮视口的顶部控件占比更大，稍抬视线给近座帽檐留出位置。
+    const hudLift = .126 * (1 - THREE.MathUtils.smoothstep(state.size.height, 390, 650));
+    // 窄屏略向下看，保留对手面部与桌心，不改变眼位。
+    const portrait = 1 - THREE.MathUtils.smoothstep(state.size.width / state.size.height, .55, 1);
+    const tilt = .06 * THREE.MathUtils.smoothstep(state.size.height, 500, 740);
+    camera.rotation.set(pitch.current + hudLift - portrait * tilt, Math.PI / 2 - theta + yaw.current, 0);
     const persp = camera as THREE.PerspectiveCamera;
-    const targetFov = tableFov(state.size.width / Math.max(1, state.size.height));
+    const targetFov = tableFov(state.size.width / Math.max(1, state.size.height), total);
     if (Math.abs(persp.fov - targetFov) > .01) {
       persp.fov = targetFov;
       persp.updateProjectionMatrix();
     }
+    // 微量沿地面推进，保留原视角和手牌投影。手动环顾、关闭或减弱特效时平滑退出。
+    const depth = forward.current = THREE.MathUtils.damp(forward.current,
+      manuallyLooking.current || steady ? 0 : push, manuallyLooking.current ? 9 : 4, dt);
+    camera.position.x -= Math.sin(camera.rotation.y) * depth;
+    camera.position.z -= Math.cos(camera.rotation.y) * depth;
+    // 只在公开演出且镜头已对准时收窄远景焦域。手动转向和减弱动态立即让出控制。
+    const actor=focusSeat===null?undefined:seatSources[focusSeat];
+    const aligned=1-THREE.MathUtils.smoothstep(Math.abs(target.current.yaw-yaw.current),.03,.29);
+    const closeUp=actor && !steady && !manuallyLooking.current && push>.1;
+    camera.userData.focusWeight=closeUp ? aligned : 0;
+    if(actor)camera.userData.actorDepth=Math.hypot(actor[0]-camera.position.x,actor[2]-camera.position.z);
+    applyShotImpulse(camera);
     camera.updateMatrixWorld();
+    // 按真实眼位与摄像机右轴的夹角更新声像；位于镜头中心的发言人两耳等响。
+    const basis = camera.matrixWorld.elements;
+    for (let i = 0; i < seatSources.length; i++) {
+      if (i === seat) continue;
+      const dx = seatSources[i][0] - camera.position.x, dz = seatSources[i][2] - camera.position.z;
+      const distance=Math.max(.01,Math.hypot(dx,dz));
+      updateSeatPan(i,(dx*basis[0]+dz*basis[2])/distance,distance);
+    }
   }, -1);
 
   return null;
@@ -487,6 +598,8 @@ function GroundPool({
 /* ------------------------------------------------------------------ */
 
 function Table3D() {
+  // 后备桌腿从地板接到桌板底部，模型加载时不改变桌面高度。
+  const legHeight = TABLE_TOP - .09 - FLOOR_Y;
   const felt = useMemo(() => feltTexture(), []);
   // 只取参考图中的上半部墙面，避免把照片里的地板悬挂到角色身后。
   // 整张墙面环绕一次，圆柱的贴图接缝位于玩家身后，左右两侧分别展示吧台和壁炉。
@@ -521,12 +634,12 @@ function Table3D() {
   return (
     <group>
       {/* 地面：木板地。原来是一块纯黑盘，桌子和角色都像浮在虚空里 */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.17, 0]} receiveShadow>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, FLOOR_Y, 0]} receiveShadow>
         <circleGeometry args={[18, 48]} />
         <meshStandardMaterial map={floorTex} color="#8a6242" roughness={0.93} metalness={0.03} />
       </mesh>
       {/* 地面光池：桌面溢下来的暖光落在地上，把桌子和地缝起来 */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.162, 0]} renderOrder={1}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, FLOOR_Y + .008, 0]} renderOrder={1}>
         <circleGeometry args={[6.4, 40]} />
         <meshBasicMaterial
           map={poolTex}
@@ -540,11 +653,11 @@ function Table3D() {
       </mesh>
       {/* 三维原型牌桌顶部对齐现有桌面；加载失败时回退原程序化牌桌。 */}
       <group position={[0, TABLE_TOP, 0]}>
-        <PropModel src="table-trial.glb" size={TABLE_R * 2} dimension="width" anchor="tabletop" fallback={
+        <PropModel src="table-trial.glb" size={TABLE_R * 2} dimension="width" anchor="tabletop" supportHeight={TABLE_TOP - FLOOR_Y} fallback={
           <group position={[0, -TABLE_TOP, 0]}>
       {/* 桌腿：木料 + 底部铁箍 */}
-      <mesh castShadow position={[0, 0.23, 0]}>
-        <cylinderGeometry args={[0.85, 1.05, 0.46, 40]} />
+      <mesh castShadow position={[0, FLOOR_Y + legHeight / 2, 0]}>
+        <cylinderGeometry args={[0.85, 1.05, legHeight, 40]} />
         <meshStandardMaterial map={legWood} color="#b98f68" roughness={0.9} metalness={0.05} />
       </mesh>
       <mesh position={[0, 0.055, 0]}>
@@ -574,12 +687,12 @@ function Table3D() {
         />
       </mesh>
       {/* 桌面内嵌铜线：给绒布一个内圈，牌桌看起来是「做过工的」 */}
-      <mesh position={[0, 0.5248, 0]} rotation={[Math.PI / 2, 0, 0]}>
+      <mesh position={[0, TABLE_TOP + .0048, 0]} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[TABLE_R - 0.42, 0.009, 8, 64]} />
         <meshStandardMaterial color="#3d2c14" metalness={0.55} roughness={0.62} />
       </mesh>
       {/* 铜包边：压住绒布与木框的接缝 */}
-      <mesh position={[0, 0.528, 0]} rotation={[Math.PI / 2, 0, 0]}>
+      <mesh position={[0, TABLE_TOP + .008, 0]} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[TABLE_R - 0.06, 0.05, 12, 64]} />
         <meshStandardMaterial color="#8a6630" metalness={0.7} roughness={0.48} />
       </mesh>
@@ -589,14 +702,7 @@ function Table3D() {
       {/* 房间：一圈暗木墙 + 顶，转头时不会看到虚空 */}
       <mesh position={[0, 2.2, 0]}>
         <cylinderGeometry args={[7.6, 7.6, 7, 64, 1, true]} />
-        <meshStandardMaterial
-          map={wallTex}
-          color="#b4b4b4"
-          roughness={1}
-          side={THREE.BackSide}
-          emissive="#2a1608"
-          emissiveIntensity={0.85}
-        />
+        <RainWall map={wallTex} />
       </mesh>
       {/* 窄木踢脚线贴着地板收口，给墙脚厚度；柱脚和墙面共用木料色温。 */}
       <mesh position={[0, -0.10, 0]}>
@@ -641,7 +747,7 @@ function Table3D() {
         </mesh>
         <PropModel src="lantern-trial.glb" size={0.78}
           fallback={<LanternFallback src={asset('assets/props/lantern.png')} size={0.60} />} />
-        <pointLight position={[0, -0.2, 0]} intensity={26} distance={11} decay={2} color="#ffb066" />
+        <FireLight />
       </group>
       {/* 灯下的光柱：把吊灯和桌面在空间上连起来 */}
       <LightShaft />
@@ -680,33 +786,6 @@ function Table3D() {
   );
 }
 
-function Lights() {
-  return (
-    <>
-      <ambientLight intensity={1.05} color="#ffdcb4" />
-      <hemisphereLight args={['#ffd9a8', '#20100a', 0.75]} />
-      <pointLight position={[0, 2.6, 0]} intensity={26} distance={13} decay={2} color="#ffab5c" />
-      <pointLight position={[-4.4, 2.0, -3.4]} intensity={9} distance={11} decay={2} color="#6a4ac8" />
-      <pointLight position={[4.4, 2.0, -2.2]} intensity={7} distance={10} decay={2} color="#2b8a5c" />
-      <pointLight position={[0, 2.2, 3.2]} intensity={9} distance={9} decay={2} color="#ffb27a" />
-      <directionalLight
-        position={[2.4, 6.4, 3.6]}
-        intensity={1.1}
-        color="#ffcf9c"
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-camera-left={-5}
-        shadow-camera-right={5}
-        shadow-camera-top={5}
-        shadow-camera-bottom={-5}
-        shadow-camera-near={0.5}
-        shadow-camera-far={20}
-        shadow-bias={-0.0002}
-      />
-    </>
-  );
-}
-
 /**
  * 名字牌的底：从 panel-b 里裁出来的木牌贴图。
  * 预加载成 Image，canvas 里就能同步 drawImage —— 否则要异步等图，牌子会先空一帧。
@@ -737,26 +816,29 @@ function makeTagTexture(
     ctx.fillStyle = 'rgba(8,5,3,0.85)';
     ctx.fillRect(0, 0, w, h);
   }
-  // 说话时加一圈光晕，一眼看出这句是谁说的
+  // 沿木牌透明轮廓压低反光，发言时恢复亮边，避免矩形描边盖住背景。
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = speaking ? 'rgba(28,12,4,.22)' : 'rgba(19,10,6,.65)';
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+  // 角色色只用作发言提示，牌数始终保持明暗对比。
   if (speaking) {
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 6;
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 18;
-    ctx.strokeRect(6, 6, w - 12, h - 12);
-    ctx.shadowBlur = 0;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(39, h / 2, 10, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  ctx.font = 'bold 52px "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif';
+  ctx.font = 'bold 56px "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif';
   ctx.fillStyle = alive ? '#f8ecd9' : '#8a6b5a';
-  ctx.fillText(name, 56, h / 2 + 4);
+  ctx.fillText(name, 56, h / 2 + 4, 264);
 
   ctx.textAlign = 'right';
-  ctx.font = '40px "PingFang SC", system-ui, sans-serif';
-  ctx.fillStyle = accent;
-  ctx.fillText(`${count} 张${pending ? ' ●' : ''}`, w - 56, h / 2 + 4);
+  ctx.font = 'bold 46px "PingFang SC", system-ui, sans-serif';
+  ctx.fillStyle = alive ? '#ffda92' : '#af9880';
+  ctx.fillText(`${count<0?'？':count} 张${pending ? ' ●' : ''}`, w - 56, h / 2 + 4, 128);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -797,9 +879,9 @@ function NameTag({
     // 窄视野时保持近处名牌可读且不放大到挡住脸和顶部信息。
     const camera = state.camera as THREE.PerspectiveCamera;
     const viewZ = -sp.getWorldPosition(cameraSpace).applyMatrix4(camera.matrixWorldInverse).z;
-    const pixelWidth = state.size.width < 600 ? 92 : 118;
+    const pixelWidth = state.size.width < 600 ? Math.min(96, state.size.width * .27) : state.size.height < 480 ? 100 : 118;
     const widthLimit = 2 * Math.max(.1, viewZ) * pixelWidth / (state.size.height * camera.projectionMatrix.elements[5]);
-    const target = Math.min(1.28, widthLimit) * (speaking ? 1.08 : 1);
+    const target = Math.min(state.size.width < 600 ? 2.1 : 1.28, widthLimit) * (speaking ? 1.08 : 1);
     sp.scale.x = THREE.MathUtils.lerp(sp.scale.x, target, 0.2);
     sp.scale.y = THREE.MathUtils.lerp(sp.scale.y, (target * 83) / 240, 0.2);
     // 近座的高帽偶尔将牌签顶进角落 HUD；只把相交的牌签靠下，不改变角色位置。
@@ -807,19 +889,32 @@ function NameTag({
     const screenX = (1 + cameraSpace.x) * state.size.width / 2;
     const screenY = (1 - cameraSpace.y) * state.size.height / 2;
     const tagHeight = sp.scale.y * camera.projectionMatrix.elements[5] * state.size.height / (2 * Math.max(.1, viewZ));
-    const corner = screenX < 240 || screenX > state.size.width - 180;
-    const safeTop = state.size.width < 640 ? 56 : 72;
+    // 名牌边缘碰到两侧 HUD 时就提前让位，不能等中心进入控件才处理。
+    const halfTag = tagHeight * 120 / 83;
+    const corner = screenX - halfTag < 210 || screenX + halfTag > state.size.width - 220;
+    // 横屏右侧仅一行操作按钮，名牌可贴着按钮下缘，左侧需避开两行局况。
+    const compact = state.size.height < 480 && state.size.width >= 640;
+    const safeTop = state.size.width < 640 ? 56 : compact && screenX > state.size.width / 2 ? 51 : 72;
     const nearHud = corner && screenY > -tagHeight && screenY < safeTop + tagHeight / 2;
     sp.center.y = nearHud ? .5 + (safeTop + tagHeight / 2 - screenY) / tagHeight : .5;
     // 牌签为顶角控件让位时移到人物内侧，避免下移后正好挡住五官。
-    const centerX = nearHud ? .5 + (screenX < state.size.width / 2 ? -.88 : .88) : .5;
+    // 高视口中近座的头部占用更多像素，额外留出耳朵与帽檐的宽度。
+    const clearance = THREE.MathUtils.clamp(state.size.height / 620, .92, 1.24);
+    // 只要上方仍有足够间距，就在本人的头顶居中，避免看起来像中座的名牌。
+    const dodge = nearHud && (!compact || safeTop + tagHeight / 2 - screenY > 28);
+    // 侧座名牌在人物仍可见时向画幅内收，拖离视野后跟随角色退出。
+    const inset = halfTag + 4;
+    const drift = THREE.MathUtils.clamp(screenX, inset, state.size.width - inset) - screenX;
+    const tuck = THREE.MathUtils.clamp(drift / Math.max(1, halfTag * 2), -.22, .22);
+    const centerX = dodge ? .5 + (screenX < state.size.width / 2 ? -clearance : clearance) : .5 - tuck;
     sp.center.x = THREE.MathUtils.lerp(sp.center.x, centerX, .2);
     sp.position.y = position[1] + (speaking ? Math.sin(state.clock.elapsedTime * 6) * .02 : 0);
   });
 
   return (
     <sprite ref={ref} position={position} scale={[1.28, (1.28 * 83) / 240, 1]}>
-      <spriteMaterial map={texture} transparent depthWrite={false} />
+      {/* 为可见的文字和底板写入实际深度，透明外沿留给背景散焦。 */}
+      <spriteMaterial map={texture} transparent alphaTest={.04} depthWrite />
     </sprite>
   );
 }
@@ -842,18 +937,22 @@ function OpponentStack({
   hand: PlayingHand;
   back: THREE.Texture;
 }) {
-  const pos = seatPos(seat, total, radius - 1.2, viewer);
+  // 牌摞放在座位正前、杯柄内侧，短臂也能探到，长桌不越过桌沿。
+  const pos = seatPos(seat, total, Math.min(1.87,radius-.52), viewer);
   const rotationY = Math.atan2(pos[0], pos[2]);
+  // 牌摞避开酒杯一侧，给翻起的长边留出半个掌宽。
+  const lateral=.068;
   const shown = Math.max(0, Math.min(count, 5));
   const stack = useRef<THREE.Group>(null);
   useFrame(() => {
     // 掌中牌离开桌边时隐藏牌摞顶张；切换动作或模型尚未加载时，余牌全部留在桌边。
+    hand.stack = stack.current;
     const top = stack.current?.children[shown - 1];
     if (top) top.visible = !hand.held?.visible;
   });
-  if (shown === 0) return null;
+  // 打出最后几张时仍保留桌面取牌坐标，空组不绘制牌面。
   return (
-    <group name={`OpponentStack-${seat}`} ref={stack} position={[pos[0], CARD_SURFACE_Y + CARD_T / 2, pos[2]]} rotation={[0, rotationY, 0]}>
+    <group name={`OpponentStack-${seat}`} ref={stack} position={[pos[0]-lateral*Math.cos(rotationY), CARD_SURFACE_Y + CARD_T / 2, pos[2]+lateral*Math.sin(rotationY)]} rotation={[0, rotationY, 0]}>
       {Array.from({ length: shown }).map((_, i) => (
         <Card3D
           key={i}
@@ -867,90 +966,23 @@ function OpponentStack({
   );
 }
 
-/**
- * 自己被罚时的第一人称：一把左轮从画面下方抬起来顶住自己的头。
- * 和手牌一样贴在镜头上，所以永远在视野里。
- */
-function SelfGun({ active, died }: { active: boolean; died: boolean }) {
-  const root = useRef<THREE.Group>(null);
-  const gun = useRef<THREE.Group>(null);
-  const flash = useRef<THREE.Mesh>(null);
-  const light = useRef<THREE.PointLight>(null);
-  const start = useRef<number | null>(null);
-  const fired = useRef(false);
-  const { camera } = useThree();
-
-  useEffect(() => {
-    start.current = active ? -1 : null;
-    fired.current = false;
-  }, [active]);
-
-  useFrame((state) => {
-    const g = root.current;
-    if (!g) return;
-    g.position.copy(camera.position);
-    g.quaternion.copy(camera.quaternion);
-
-    if (!gun.current) return;
-    if (start.current === null) {
-      gun.current.position.y = THREE.MathUtils.lerp(gun.current.position.y, -0.8, 0.18);
-      if (flash.current) {
-        (flash.current.material as THREE.MeshBasicMaterial).opacity = 0;
-        flash.current.scale.setScalar(0.001);
-      }
-      if (light.current) light.current.intensity = 0;
-      return;
-    }
-
-    if (start.current === -1) start.current = state.clock.elapsedTime;
-    // 第一人称举枪与对手举枪及旁白遵循同一节奏倍率。
-    const el = (state.clock.elapsedTime - start.current) * SPEED;
-    const raise = Math.min(1, el / 0.6);
-    const eased = 1 - Math.pow(1 - raise, 3);
-    const recoil = el > 0.8 && el < 1.0 ? Math.sin(((el - 0.8) / 0.2) * Math.PI) * 0.16 : 0;
-    const drop = el > 1.35 ? Math.min(1, (el - 1.35) / 0.6) : 0;
-    // 第一人称镜头会随屏幕比例改变视野，以实际可见高度构图，避免举起后越过画面上沿。
-    const lens = camera as THREE.PerspectiveCamera;
-    const halfHeight = Math.tan(THREE.MathUtils.degToRad(lens.fov / 2)) * .5;
-    gun.current.position.x = halfHeight * lens.aspect * .53;
-    gun.current.position.y = halfHeight * (-1.15 + eased * .98 + recoil - drop * (died ? 1.4 : 1.1));
-    gun.current.rotation.z = 0.5 + (1 - eased) * 0.7;
-
-    const firing = el > 0.8 && el < 0.95;
-    // 自己开枪也要有声音，和动画的开火帧对齐
-    if (el >= 0.8 && !fired.current) {
-      fired.current = true;
-      sfx(died ? 'gun-shot' : 'gun-empty');
-    }
-    if (flash.current) {
-      const mat = flash.current.material as THREE.MeshBasicMaterial;
-      mat.opacity = firing ? 0.95 : 0;
-      flash.current.scale.setScalar(firing ? 1.1 + Math.random() * 0.3 : 0.001);
-    }
-    if (light.current) light.current.intensity = firing ? 24 : 0;
-  });
-
-  return (
-    <group ref={root}>
-      {/* 第一人称自射：同一把左轮，枪口朝向自己，从画面下方抬起 */}
-      <group ref={gun} name="PlayerShotRig" position={[0.22, 0.16, -0.5]} rotation={[0, 0, 0.12]}>
-        {/* 枪管朝左（指向画面中心），斜着顶过来 —— 之前这里是绕 Z 转 90°，
-            枪是竖直举着的，看着像「举枪示意」而不是自射 */}
-        <group position={[0.02, -0.02, 0]}>
-          <Revolver flashRef={flash} scale={0.34} flip tilt={-0.55} />
-        </group>
-        <pointLight ref={light} position={[0, 0.24, 0]} intensity={0} distance={3} color="#ffb347" />
-      </group>
-    </group>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* 手里的牌（跟随镜头）                                                 */
 /* ------------------------------------------------------------------ */
 
+// 依次为松指时间、回握终点、夹点开合、牌面内转腕角和托指松弛程度。
+const gripTiming = {
+  rogue: [.12, .43, .13, -.052, 1],
+  mage: [.16, .47, .11, .036, .82],
+  fox: [.092, .36, .15, -.065, 1],
+  cat: [.084, .32, .12, .022, .76],
+  raven: [.115, .39, .11, .032, .84],
+  boar: [.145, .46, .105, -.025, .72],
+} as const;
+
 /** 将角色掌缘、牌扇和点选区域固定在同一套镜头坐标中。 */
 function HandInView({
+  danger,
   deckCount,
   species,
   releaseKey,
@@ -963,6 +995,7 @@ function HandInView({
   dealKey,
   collectKey,
 }: {
+  danger: boolean;
   deckCount: number;
   species?: Character['species'];
   releaseKey?: string;
@@ -980,12 +1013,13 @@ function HandInView({
   const root = useRef<THREE.Group>(null);
   const { camera } = useThree();
   const grip = useRef<THREE.Group>(null);
+  const motion = useFx();
   // 手腕跟随牌扇中央，单张被抽高时其余手牌继续由同一处夹住。
   const gripPose = useMemo(() => ({
     heldPosition: new THREE.Vector3(), heldRotation: new THREE.Quaternion(), selection: 0,
   }), []);
   // 只在玩家实际打牌时启动松指；选择、撤回和对手出牌都不触发。
-  const releasePose = useRef({ key: releaseKey, time: 1, open: 0, stackDepth: 0, deal: dealKey });
+  const releasePose = useRef({ key: releaseKey, time: 1, relief: 0, open: 0, stackDepth: 0, deal: dealKey });
   const cardRefs = useRef<(THREE.Group | null)[]>([]);
   const landed = useRef<Set<string>>(new Set());
   const dealAt = useRef(-1);
@@ -1039,20 +1073,30 @@ function HandInView({
     // 牌桌镜头可以拉近或转头；保持手牌在玩家视野中的尺寸独立于桌面焦距。
     const fov = (camera as THREE.PerspectiveCamera).fov;
     // 六名玩家角色共用前景取景。手与牌一起缩小，保留指腹接触和按真实牌面投影的点击区。
-    const handFov = state.size.width < state.size.height ? 93 : 84;
-    const handScale = Math.tan(THREE.MathUtils.degToRad(fov / 2)) / Math.tan(THREE.MathUtils.degToRad(handFov / 2));
+    const aspect = state.size.width / Math.max(1, state.size.height);
+    // 连续过渡，分屏、平板转向时手牌不会一下跳到屏幕边缘。
+    const landscape = THREE.MathUtils.smoothstep(aspect, .59, 1.48);
+    const compact = 1 - THREE.MathUtils.smoothstep(state.size.height, 390, 640);
+    const handFov = THREE.MathUtils.lerp(93, 84, landscape);
+    const lens = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    const handScale = lens / Math.tan(THREE.MathUtils.degToRad(handFov / 2));
     g.scale.setScalar(handScale);
     g.translateZ(-FAN.dist * (1 - handScale));
-    // 横屏向下留出桌面已出牌的轮廓，位移按当前视锥的屏幕高度换算。
-    if (state.size.width >= state.size.height) {
-      const halfView = FAN.dist * Math.tan(THREE.MathUtils.degToRad(fov / 2));
-      // 手牌由左手托住，横屏向左让出台面三张牌；竖屏本身有足够的垂直间隔。
-      g.translateX(-.66 * halfView);
-      g.translateY(-.08 * halfView);
-    }
+    // 左手把桌心让给落牌。按短边限制横移，给最外侧抽出的牌角留出余量。
+    const halfView = FAN.dist * lens;
+    const offset = Math.min(.66, Math.max(0, aspect * .86 - .445));
+    g.translateX(-offset * halfView);
+    // 矮屏需露出腕部，平板则压低牌扇，避免遮住桌面。
+    g.translateY((.098 * compact - .08 * landscape - .055 * (1 - landscape)) * halfView);
     // 围绕牌扇下沿转腕，让纸面略朝玩家倾斜，手、袖子及整叠牌共用这次旋转。
     g.translateY(FAN.baseY * handScale);
     g.translateZ(-FAN.dist * handScale);
+    // 高危时只晃动前景整只手，射线命中区与牌面共享同一变换。
+    if (danger && motion === 1) {
+      const t = state.clock.elapsedTime;
+      g.rotateZ(.005 * Math.sin(39*t) + .003 * Math.sin(57*t));
+      g.translateY(.004 * Math.sin(4.3*t) * halfView);
+    }
     g.rotateY(.14);
     g.rotateX(-.19 + .07 * gripPose.selection);
     g.translateZ(FAN.dist * handScale);
@@ -1076,7 +1120,7 @@ function HandInView({
     }
     // 以手掌所在的牌扇下缘为准，向玩家收回前臂；只沿桌面移动，落牌起点仍有相同净空。
     tmp.set(0, FAN.baseY, -FAN.dist).applyMatrix4(g.matrixWorld);
-    const reachReduction = state.size.width < state.size.height ? .30 : .36;
+    const reachReduction = THREE.MathUtils.lerp(.30, .36, landscape);
     g.position.x += (camera.position.x - tmp.x) * reachReduction;
     g.position.z += (camera.position.z - tmp.z) * reachReduction;
     g.updateWorldMatrix(true, false);
@@ -1094,7 +1138,12 @@ function HandInView({
       }
       pose.time = Math.min(1, pose.time + delta * SPEED);
       // 抽出部分牌时短暂放松指腹，余指仍托住手牌；最后一张才完整松手。
-      pose.open = (cards.length ? .08 : 1) * THREE.MathUtils.smoothstep(pose.time, 0, .12) * (1 - THREE.MathUtils.smoothstep(pose.time, .18, .47));
+      // 夹牌的拇指与托牌的后三指分开控制，末牌离手后保持放松直到手腕出画。
+      const [rise, end, pinch, , give] = gripTiming[species ?? "rogue"];
+      const lift = THREE.MathUtils.smootherstep(pose.time, 0, rise);
+      const settle = 1 - THREE.MathUtils.smootherstep(pose.time, rise + .035, end);
+      pose.relief = cards.length ? lift * settle * give : 0;
+      pose.open = cards.length ? pinch * lift * settle : lift;
       grip.current.visible = !handHidden && !inReveal && (cards.length > 0 || pose.time < .47);
       const allSelected = cards.length > 0 && selected.length === cards.length;
       const blend = 1 - Math.exp(-18 * Math.min(delta, .08));
@@ -1210,13 +1259,18 @@ function HandInView({
         const [, baseY, frontZ] = fanBase(n - 1, n);
         const arrival = now - t0 - .4;
         const stack = releasePose.current;
-        const depth = THREE.MathUtils.clamp((n - 1) / 4, 0, 1);
-        stack.stackDepth = arrival < 0
-          ? depth
-          : THREE.MathUtils.damp(stack.stackDepth, depth, 22, Math.min(delta, .08));
+        // 多张牌抽走后，余牌仍在向新层位移动。用实际前后两层夹住牌摞，避免拇指先穿过去。
+        const front = cardRefs.current[n - 1];
+        const backCard = cardRefs.current[0];
+        const ready = front?.userData.hasHandPose && backCard?.userData.hasHandPose;
+        const contactZ = ready ? front!.position.z : frontZ;
+        const span = fanBase(4, 5)[2] - fanBase(0, 5)[2];
+        stack.stackDepth = ready
+          ? THREE.MathUtils.clamp((contactZ - backCard!.position.z) / span, 0, 1)
+          : (n - 1) / 4;
         const reach = 1 - THREE.MathUtils.smootherstep(arrival, -.23, 0);
         wrist.scale.setScalar(FAN.scale);
-        gripPose.heldPosition.set(0, baseY + HALF + FAN.selectionLift * gripPose.selection, frontZ);
+        gripPose.heldPosition.set(0, baseY + HALF + FAN.selectionLift * gripPose.selection, contactZ);
         gripPose.heldRotation.copy(dealPose.face);
         wrist.position.copy(gripPose.heldPosition);
         wrist.position.x -= .04 * reach;
@@ -1224,17 +1278,25 @@ function HandInView({
         wrist.position.z += .04 * reach;
         wrist.quaternion.copy(gripPose.heldRotation);
         wrist.rotateX(.15 * reach);
+        // 保留掌心夹点，抽牌时手腕沿牌面轻转，随余牌回稳。
+        wrist.rotateY(gripTiming[species ?? 'rogue'][3] * stack.relief);
         wrist.visible &&= arrival >= -.23;
         if (arrival < 0) releasePose.current.open = .65 * reach;
       } else {
         // 末牌脱手后保留最后一次真实腕位，再将空手收回。
         wrist.position.copy(gripPose.heldPosition);
-        const retract = THREE.MathUtils.smootherstep(releasePose.current.time, .10, .47);
-        wrist.position.x -= .035 * retract;
-        wrist.position.y -= .30 * retract;
-        wrist.position.z += .045 * retract;
+        // 末牌的惯性带动手腕朝桌心送出，指尖松开后再落腕。保留各自的松指速度和偏转方向。
+        const time = releasePose.current.time;
+        const [rise, , , roll, give] = gripTiming[species ?? 'rogue'];
+        const follow = THREE.MathUtils.smoothstep(time, 0, rise)
+          * (1 - THREE.MathUtils.smootherstep(time, rise, .36)) * give;
+        const retract = THREE.MathUtils.smootherstep(time, .10, .47);
+        wrist.position.x += .012 * follow - .035 * retract;
+        wrist.position.y += .019 * follow - .30 * retract;
+        wrist.position.z += .045 * retract - .048 * follow;
         wrist.quaternion.copy(gripPose.heldRotation);
-        wrist.rotateX(.18 * retract);
+        wrist.rotateX(.18 * retract - .13 * follow);
+        wrist.rotateY(roll * follow);
       }
     }
     // 摄像机先就位；牌扇与松指参数在子网格采样前更新。
@@ -1265,6 +1327,7 @@ function HandInView({
             card={card}
             backTexture={back}
             handHitId={card.id}
+            gripRef={grip}
             meshRef={(mesh) => {
               // 保留渲染器更新的世界矩阵；移除手牌后仍可取得它最后一次真实显示的姿态。
               if (mesh) poses.set(card.id, { matrix: mesh.matrixWorld, index: i });
@@ -1328,6 +1391,14 @@ export function TableScene({
   resetSignal?: number;
 }) {
   const total = view.seats.length;
+  // 玩家只改自己的牌背，其他角色保留原有外观。
+  const equipped = useMemo(()=>loadCareer().equipped,[]);
+  const backSkin = useMemo(() => decor('back') ? amberBackTexture() : equipped.includes('back') ? sealBackTexture() : undefined, [equipped]);
+  const viewerCamera = useThree(state=>state.camera);
+  // 第一人称座位没有可采样的头骨。引用相机世界眼位，转动镜头不会改变对手注视的方向。
+  const eyePositions = useMemo(()=>Array.from({length:total},(_,seat)=>
+    seat===view.seat ? viewerCamera.position : new THREE.Vector3()
+  ),[total,characters,view.seat,viewerCamera]);
   // 每位对手的手骨由自己的模型实例登记，换角色和换局都不共享骨骼。
   const hands = useMemo(() => Array.from({ length: total }, (): PlayingHand => ({})), [total]);
   const poses = useRef(new Map<string, HandCardPose>()).current;
@@ -1337,25 +1408,86 @@ export function TableScene({
     (poses.get(a.id)?.index ?? 0) - (poses.get(b.id)?.index ?? 0)), [ownPending, poses]);
   const pending = view.pendingPlay;
   const playKey = pending ? `${view.round}-${pending.seat}-${view.seats[pending.seat]?.cardCount}` : undefined;
+  // 每手牌独立采样。所有观察者共用上一帧可见牌心，避免出牌者的渲染顺序影响视线。
+  const flightGroup=useRef<THREE.Group>(null);
+  const flight=useMemo(()=>({center:new THREE.Vector3(),visible:false,landedFor:0}),[playKey]);
+  useFrame((_,delta)=>{
+    const cards=flightGroup.current;
+    flight.visible=false;
+    if(!cards)return;
+    let count=0;
+    flight.center.set(0,0,0);
+    for(const card of cards.children){
+      if(!card.visible||(card.name!=='SelfPlayedCard'&&card.name!=='OpponentPlayedCard'))continue;
+      flight.center.add(card.position);
+      count++;
+    }
+    if(!count||count!==pending?.count)return;
+    cards.localToWorld(flight.center.divideScalar(count));
+    // 第一帧的组节点可能仍在原点。牌心触及桌面后累积停留时间，允许纸牌小幅回弹。
+    if(flight.center.y<CARD_SURFACE_Y-.01)return;
+    flight.visible=true;
+    if(flight.landedFor>0||flight.center.y<=CARD_SURFACE_Y+CARD_T){
+      flight.landedFor+=Math.min(delta,.1)*SPEED;
+    }
+  },-1);
   const seatRadius = SEAT_R + Math.max(0, total - 4) * 0.14 - Math.max(0, 4 - total) * 0.16;
   const me = characters[view.seat];
   const reveal = view.lastReveal;
   // 只有翻牌网格读取待演出的牌；其余角色与界面继续读取已公开视图。
   const tableReveal = useGame(state => state.game.lastReveal);
   const hearingChallenge = useGame(state => state.awaitingCardFlip);
-  const mismatch = tableReveal ? firstMismatch(tableReveal.cards, view.targetRank) : -1;
+  // 用挑战前的公开视图锁定双方，直到第一张足以裁决的牌翻开。
+  const dispute=useGame(state=>state.challengeReveal?.before);
+  const mismatch = tableReveal ? firstMismatch(tableReveal.cards, view.targetRank,{...view,lastReveal:tableReveal}) : -1;
   const punished =
     reveal && (view.phase === 'round_end' || view.phase === 'game_end') ? reveal.punishedSeat : null;
   // 谁正在说话 —— 让玩家一眼看出这句台词归谁
+  const pairSeats = useGame(st=>st.pairSeats);
   const speakingSeat = useGame((st) => st.speakingSeat);
   const thinkingSeat = useGame((st) => st.thinkingSeat);
   // 轮到谁才读谁的上一轮翻牌；语音高亮、相机转动不会重建记忆。
+  // 使用已按翻牌进度遮蔽的视图，禁止从底层结算状态读取情绪。
+  const feelings = useMemo(() => readFeelings(view), [view]);
+  const composure = useMemo(() => readComposure(view), [view]);
   const tableReaction = useMemo(() => readTableReaction(view), [view]);
+  const effects = useFx();
+  const feintSeat = useGame(st => effects ? st.feintSeat : null);
+  const danger = dangerTurn(view) && !hearingChallenge;
   const tenseSeat = useGame((st) => st.tenseSeat);
   // 举枪由 SHOT 事件驱动：质疑 → 翻牌 → 才轮到他举枪
   const shotSeat = useGame((st) => st.shotSeat);
-  // 开枪时镜头只「转向」受罚者，不推进距离（推进会怼脸）
-  const focusSeat = shotSeat !== null && shotSeat !== view.seat ? shotSeat : null;
+  // 桌上上一手牌可能留到下一次操作，镜头只跟随实际出牌动作。
+  const [watchPlay, setWatchPlay] = useState(false);
+  const [voiceFocus, setVoiceFocus] = useState<number | null>(null);
+  const settling = useGame(state => state.revealAt !== null);
+  useEffect(() => {
+    // 只响应新开口的台词，避免出牌结束后又追向上一句尚未播完的旁白。
+    setVoiceFocus(speakingSeat);
+  }, [speakingSeat]);
+  useEffect(() => {
+    setWatchPlay(!!playKey);
+    if (!playKey) return;
+    // 接近离手时开始跟着牌回看桌心。同期的插话不抢走视线。
+    const timer = setGameTimeout(() => {
+      setWatchPlay(false);
+      setVoiceFocus(null);
+    }, 650 / SPEED);
+    return () => clearGameTimeout(timer);
+  }, [playKey]);
+  // 质疑时看质疑者，翻牌时让出桌心，举枪优先，结算排定后不再盯着受罚者。
+  // 先看拍桌者，再把视线移到被质疑者；本人质疑直接看对方。
+  const [reverse,setReverse]=useState(false);
+  useEffect(()=>{
+    setReverse(false);
+    if(!hearingChallenge)return;
+    const timer=setGameTimeout(()=>setReverse(true),430/SPEED);
+    return ()=>clearGameTimeout(timer);
+  },[hearingChallenge]);
+  const subject=reverse || tableReveal?.challengerSeat===view.seat ? tableReveal?.playSeat : tableReveal?.challengerSeat;
+  const focus = settling ? null : shotSeat ?? (effects === 1 ? feintSeat : null) ?? (hearingChallenge ? subject
+    : view.phase === 'turn' ? (watchPlay ? pending?.seat : voiceFocus) : null);
+  const focusSeat = focus === view.seat ? null : focus ?? null;
   const dealSignal = useGame((st) => st.dealSignal);
   const collectHand = useGame((st) => st.collectHand);
 
@@ -1411,28 +1543,36 @@ export function TableScene({
   // 取第一人称实际眼位，侧座狐狸转头时始终朝向玩家所在的位置。
   const playerEye = seatPos(view.seat, total, seatRadius + EYE_RADIUS_OFFSET, view.seat);
   // 质疑者方位只来自公开座位；玩家用真实眼位，电脑用其坐姿中心。
-  const challengerSeat = hearingChallenge ? tableReveal?.challengerSeat : undefined;
+  const challengerSeat = dispute?.turnSeat;
   const challengerPos = challengerSeat === undefined ? null
     : challengerSeat === view.seat ? playerEye
     : seatPos(challengerSeat, total, seatRadius, view.seat);
 
+  const claimantSeat=dispute?.pendingPlay?.seat;
+  const claimantPos=claimantSeat===undefined?null:claimantSeat===view.seat?playerEye:seatPos(claimantSeat,total,seatRadius,view.seat);
+
   // 等待时观察正在说话或轮到行动的人；旁观反应只使用全桌都能看到的信息。
-  const focusActor = view.phase === 'turn' && shotSeat === null ? speakingSeat ?? view.turnSeat : null;
-  const focusPosition = focusActor == null ? null : seatPos(focusActor, total, seatRadius, view.seat);
+  const focusActor = shotSeat ?? feintSeat ?? (watchPlay ? pending?.seat : undefined) ?? speakingSeat ??
+    (view.phase === 'turn' ? view.turnSeat : null);
+  const living = view.seats.filter(s => s.alive);
+  const duel = living.length === 2 && view.phase === 'turn';
+  const focusPosition = focusActor == null ? null : focusActor===view.seat ? playerEye : seatPos(focusActor, total, seatRadius, view.seat);
 
   return (
-    <>
+    <Equipped.Provider value={equipped}>
       <color attach="background" args={['#0d0704']} />
 
       <fog attach="fog" args={['#0d0704', 12, 26]} />
-      <Lights />
+      <StageLights view={view} seatAt={seat => seatPos(seat, total, seatRadius, view.seat)} />
       <Table3D />
+      <TavernLife view={view} characters={characters} seatAt={seat=>seatPos(seat,total,1,view.seat)} />
       <FirstPersonCamera
         seat={view.seat}
         total={total}
         seatRadius={seatRadius}
         resetSignal={resetSignal}
         focusSeat={focusSeat}
+        push={shotSeat!==null && shotSeat!==view.seat ? .128 : hearingChallenge ? .118 : lastCard(view) ? .145 : duel ? .076 : 0}
       />
 
       {view.seats
@@ -1448,32 +1588,75 @@ export function TableScene({
           // 立绘实宽的一半：脚下光晕按人物体量给，别一律一个大小
           const spec = CHARACTER_STANDEES[character.species];
           const halfW = spec ? (spec.height * spec.aspect) / 2 : 0.45;
-          if (isSelf) return null;
+          if (isSelf) return character.id==='cat' && s.alive
+            ? <SeatToken key={s.seat} hand={hands[s.seat]!} viewer={view.seat} seat={s.seat} total={total} radius={seatRadius} character={character}/>
+            : null;
+          // 只向仍在桌边的旁观者偷瞄，不把出局角色或主说话者当作另一个目标。
+          // 本轮中弹者保留遗言和退场动作，下一轮才让出空椅，不显示上轮的姓名牌和手枪。
+          const vacant=!s.alive && !(reveal?.died && reveal.punishedSeat===s.seat);
+          const others = living.filter(player => player.seat !== s.seat && player.seat !== focusActor);
+          const neighbour = others[(view.round + s.seat) % Math.max(1, others.length)];
+          // 交谈双方持续对视，旁观者仍跟随当前发言人。沿用原有的头部阻尼和转角限制。
+          const peer=pairSeats?.find(seat=>seat!==s.seat && pairSeats.includes(s.seat));
+          // 最后两席可能原本是邻座。轮到自己也要从手牌抬眼看唯一对手，不看空椅。
+          const rival=duel?living.find(player=>player.seat!==s.seat):undefined;
+          const directSeat=peer??rival?.seat;
+          // 双人交谈也要登记当前发言人。追牌、举枪和假动作仍按原来的优先级接管。
+          const conversation=view.phase==='turn' && !watchPlay && s.alive && shotSeat==null && feintSeat==null;
+          const addressed=directSeat===undefined || directSeat===speakingSeat;
+          const look=directSeat!==undefined ? directSeat===view.seat?playerEye:seatPos(directSeat,total,seatRadius,view.seat)
+            : focusActor!==s.seat ? focusPosition : null;
+          // 同一眼位换算到各座局部坐标；两侧旁观者转动方向应当相反。
+          const facing=(peerPos:readonly number[])=>THREE.MathUtils.euclideanModulo(
+            Math.atan2(peerPos[0]-pos[0],peerPos[2]-pos[2])-rotationY+Math.PI,2*Math.PI)-Math.PI;
+          const observing=!pairSeats && !reveal && s.alive && challengerPos && claimantPos &&
+            s.seat!==challengerSeat && s.seat!==claimantSeat ? {
+              challenger:facing(challengerPos),claimant:facing(claimantPos),cards:!hearingChallenge,
+            } : undefined;
+          const glance = directSeat===undefined && neighbour ? seatPos(neighbour.seat, total, seatRadius, view.seat) : null;
           return (
             <group key={s.seat}>
-              <Actor
+              <Actor vacant={vacant}
+                drama={{
+                  observing,
+                  // 牌飞出时优先追牌，双人对视和质疑继续按各自的镜头调度。
+                  eyePositions, eyeSeat:s.seat, flight,
+                  holdSpeaker: conversation && speakingSeat===null,
+                  speaker: conversation && addressed && speakingSeat!==null && speakingSeat!==s.seat &&
+                    focusActor===speakingSeat ? speakingSeat : undefined,
+                  danger: danger && s.alive && s.cardCount > 0,
+                  feint: feintSeat === s.seat && s.alive,
+                  // 揭牌前不读结果。狐狸和小猫有完整的空手掌链，可以击掌叫好。
+                  witness: !reveal || !s.alive || s.seat === reveal.playSeat || s.seat === reveal.challengerSeat
+                    ? undefined : reveal.truthful ? 'shake'
+                    : character.species === 'fox' || character.species === 'cat' ? 'clap' : 'laugh',
+                }}
                 hand={hands[s.seat]!}
                 pressure={
                   // 只在「手里还有牌但快出完」时紧张；0 张是已经打完，不算压力
                   s.cardCount > 0 && s.cardCount <= 3 ? (3 - s.cardCount) / 2 : 0
                 }
+                failedChallenge={!!reveal && reveal.truthful && reveal.challengerSeat === s.seat}
+                feeling={feelings[s.seat] ?? null}
+                composure={composure[s.seat] ?? 0}
+                casual={view.phase === 'turn' && !watchPlay && speakingSeat === null && shotSeat === null && view.turnSeat !== s.seat}
+                asideYaw={glance ? THREE.MathUtils.euclideanModulo(
+                  Math.atan2(glance[0] - pos[0], glance[2] - pos[2]) - rotationY + Math.PI, 2*Math.PI) - Math.PI : undefined}
                 thinking={thinkingSeat === s.seat}
                 reaction={thinkingSeat === s.seat && view.turnSeat === s.seat ? tableReaction : null}
                 tense={tenseSeat === s.seat}
-                gaze={focusPosition && focusActor !== s.seat ? THREE.MathUtils.euclideanModulo(
-                  Math.atan2(focusPosition[0] - pos[0], focusPosition[2] - pos[2]) - rotationY + Math.PI, 2 * Math.PI,
+                gaze={look ? THREE.MathUtils.euclideanModulo(
+                  Math.atan2(look[0] - pos[0], look[2] - pos[2]) - rotationY + Math.PI, 2 * Math.PI,
                 ) - Math.PI : 0}
                 character={character}
+                observedHand={pending && pending.seat !== view.seat ? hands[pending.seat] : undefined}
                 observedPlay={pending && pending.seat !== s.seat ? playKey : undefined}
                 playSignal={pending?.seat === s.seat ? playKey : undefined}
-                challenge={!!tableReveal && tableReveal.challengerSeat === s.seat}
-                position={
-                  view.phase === 'turn' && view.turnSeat === s.seat
-                    ? [pos[0] * 0.985, pos[1], pos[2] * 0.985]
-                    : pos
-                }
+                challenge={!pairSeats && !!tableReveal && tableReveal.challengerSeat === s.seat}
+                // 切换回合时由角色上身前倾，座位和掌心的世界坐标保持连续。
+                position={pos}
                 rotationY={rotationY}
-                challengerYaw={challengerPos && tableReveal?.playSeat === s.seat ? THREE.MathUtils.euclideanModulo(
+                challengerYaw={!pairSeats && hearingChallenge && challengerPos && claimantSeat === s.seat ? THREE.MathUtils.euclideanModulo(
                   Math.atan2(challengerPos[0] - pos[0], challengerPos[2] - pos[2]) - rotationY + Math.PI, 2 * Math.PI,
                 ) - Math.PI : undefined}
                 playerYaw={THREE.MathUtils.euclideanModulo(
@@ -1488,21 +1671,21 @@ export function TableScene({
               />
 
               {/* 待机可见掌中暗牌。打出的同一套牌由下方的飞牌组件接管。 */}
-              {s.alive && s.cardCount > 0 && view.phase === 'turn' && (
+              {s.alive && s.cardCount !== 0 && view.phase === 'turn' && (
                 <OpponentCard hand={hands[s.seat]!} showAfter={pending?.seat === s.seat ? playKey : undefined} yaw={Math.atan2(-pos[0], seatRadius - pos[2])}
                   back={characterBackTexture(character.id)} />
               )}
 
-              {/* 枪独立渲染：用角色的世界坐标，避免侧面座位被 rotationY 转偏 */}
-              <OpponentGun
+              {/* 同一座位的手腕、面部和枪管统一用世界坐标瞄准。 */}
+              {!vacant && <OpponentGun
+                species={character.species} hand={hands[s.seat]!} yaw={rotationY}
                 position={[pos[0], 0, pos[2]]}
                 height={CHARACTER_STANDEES[character.species]?.height ?? 1.9}
                 shooting={shotSeat === s.seat}
                 // 中弹与否只能看引擎给的 died：撒谎被抓也可能只是空枪
                 died={reveal?.punishedSeat === s.seat && reveal?.died === true}
-                visible={!!s.alive || shotSeat === s.seat}
-              />
-              {!isSelf && (
+              />}
+              {!vacant && (
               <NameTag
                 speaking={speakingSeat === s.seat}
                 name={s.name}
@@ -1510,21 +1693,22 @@ export function TableScene({
                 accent={character.palette.accent}
                 alive={s.alive}
                 pending={view.pendingPlay?.seat === s.seat}
-                position={[pos[0], (CHARACTER_STANDEES[character.species]?.height ?? 1.9) + 0.14, pos[2]]}
+                // 坐垫抬高了矮个角色的头部，不能直接用站立图高度定位耳尖。
+                position={[pos[0], Math.max(1.86, spec?.height ?? 1.9) + 0.14, pos[2]]}
               />
               )}
-              {!isSelf && (
-                <OpponentStack viewer={view.seat} seat={s.seat} hand={hands[s.seat]!} back={characterBackTexture(character.id)} count={s.cardCount} total={total} radius={seatRadius} />
+              {!isSelf && s.alive && (
+                <OpponentStack viewer={view.seat} seat={s.seat} hand={hands[s.seat]!} back={characterBackTexture(character.id)} count={Math.max(0,s.cardCount)} total={total} radius={seatRadius} />
               )}
-              {!isSelf && <SeatToken viewer={view.seat} seat={s.seat} total={total} radius={seatRadius} character={character} />}
+              {!vacant && <SeatToken hand={hands[s.seat]!} viewer={view.seat} seat={s.seat} total={total} radius={seatRadius} character={character} />}
               {/* 脚下接地：接触阴影 + 角色主色光晕，人不再贴在虚空里 */}
-              {!isSelf && (
+              {!vacant && (
                 <GroundPool x={pos[0]} z={pos[2]} radius={halfW * 1.1} accent={character.palette.accent} />
               )}
               {/* 轮廓光：让角色从暗背景里「跳」出来，轮廓更清楚 */}
               <pointLight
                 position={[pos[0] * 1.16, 2.2, pos[2] * 1.16]}
-                intensity={7}
+                intensity={vacant ? 0 : 7}
                 distance={3.2}
                 decay={2}
                 color={character.palette.accent}
@@ -1534,19 +1718,17 @@ export function TableScene({
         })}
 
       {/* 桌面道具：全部来自 Codex 生成的素材 */}
-      <PropImage src={asset('assets/props/bottle.png')} size={0.42} position={[-1.15, TABLE_TOP + 0.2, 0.75]} />
-      <PropImage src={asset('assets/props/mug.png')} size={0.26} position={[-0.82, TABLE_TOP + 0.12, 1.02]} />
-      <PropImage src={asset('assets/props/lantern.png')} size={0.34} position={[1.55, TABLE_TOP + 0.16, 0.95]} />
-      <PropImage src={asset('assets/props/chip.png')} size={0.13} position={[-0.15, TABLE_TOP + 0.06, 0.62]} />
-      <PropImage src={asset('assets/props/chip.png')} size={0.12} position={[0.12, TABLE_TOP + 0.06, 0.5]} />
-      <PropImage src={asset('assets/props/die.png')} size={0.11} position={[0.35, TABLE_TOP + 0.05, 0.7]} />
-      <PropImage src={asset('assets/props/dice.png')} size={0.1} position={[0.55, TABLE_TOP + 0.05, 0.55]} />
-      <PropImage src={asset('assets/props/bullet.png')} size={0.12} position={[-0.45, TABLE_TOP + 0.05, 0.82]} tilt={-0.4} />
+      <TableContacts />
+      <PropImage src={asset('assets/props/bottle.png')} size={0.32} position={[-1.49, TABLE_TOP, .49]} />
+      <PropImage src={asset('assets/props/lantern.png')} size={0.29} position={[1.34, TABLE_TOP, .54]} />
+      <PropImage src={asset('assets/props/chip.png')} size={0.13} position={[-0.15, TABLE_TOP, 0.62]} />
+      <PropImage src={asset('assets/props/chip.png')} size={0.12} position={[0.12, TABLE_TOP, 0.5]} />
+      <PropImage src={asset('assets/props/bullet.png')} size={0.12} position={[-0.45, TABLE_TOP, 0.82]} tilt={-0.4} />
 
       {/* 发牌堆按剩余张数叠放，每层正好一张纸厚。 */}
       {Array.from({ length: view.deckCount }).map((_, i) => (
         <Card3D
-          key={`deck-${i}`}
+          key={`deck-${i}`} backTexture={backSkin}
           position={[DECK_CENTER[0], DECK_CENTER[1] + i * CARD_T, DECK_CENTER[2]]}
           rotationY={-0.3}
           faceUp={false}
@@ -1559,15 +1741,16 @@ export function TableScene({
             <PlayedCard
               key={`${view.round}-${card.id}`}
               card={card}
-              back={characterBackTexture(characters[tableReveal.playSeat]?.id)}
+              back={(tableReveal.playSeat === view.seat && backSkin) || characterBackTexture(characters[tableReveal.playSeat]?.id)}
               position={tableCardSlot(i, tableReveal.cards.length)}
               index={i}
+              decisive={mismatch===i}
               mark={reveal ? mismatch === i ? 'lie' : mismatch < 0 ? 'truth' : undefined : undefined}
               label={reveal && mismatch === i ? '与声明不符' : reveal && mismatch < 0 && i === Math.floor(tableReveal.cards.length / 2) ? '声明属实' : undefined}
             />
           ))
         : view.pendingPlay &&
-          Array.from({ length: view.pendingPlay.count }).map((_, i) => {
+          <group ref={flightGroup} name="PublicFlight">{Array.from({ length: view.pendingPlay.count }).map((_, i) => {
             const count = view.pendingPlay!.count;
             const mine = view.pendingPlay!.seat === view.seat;
             const to = tableCardSlot(i, count);
@@ -1582,49 +1765,36 @@ export function TableScene({
             }
             const card = outgoing?.[i];
             return card && <SelfPlayedCard key={playKey + card.id} card={card} pose={poses.get(card.id)}
-              back={characterBackTexture(characters[view.seat]?.id)} target={to} fanOffset={i - (count - 1) / 2} />;
-          })}
-
-      {/* 终局：给赢家打一束顶光，把注意力收过去 */}
-      {view.phase === 'game_end' && view.winnerSeat !== null && (() => {
-        const wp = seatPos(view.winnerSeat, total, seatRadius, view.seat);
-        return (
-          <spotLight
-            position={[wp[0] * 0.6, 3.6, wp[2] * 0.6]}
-            target-position={[wp[0], 0.6, wp[2]]}
-            angle={0.45}
-            penumbra={0.7}
-            intensity={18}
-            distance={9}
-            color="#ffd7a0"
-          />
-        );
-      })()}
+              back={backSkin ?? characterBackTexture(characters[view.seat]?.id)} target={to} fanOffset={i - (count - 1) / 2} />;
+          })}</group>}
 
       {collect && (
-        <CollectCards
+        <CollectCards back={backSkin}
           cards={collect.cards}
           round={collect.round}
           pilePosition={[DECK_CENTER[0], DECK_CENTER[1] + view.deckCount * CARD_T, DECK_CENTER[2]]}
         />
       )}
 
-      <HandInView
+      {me && <PlayerToast species={me.species} won={view.phase === 'game_end' && view.winnerSeat === view.seat} />}
+      {/* 终局时持牌手已经放下，胜利举杯不能再出现另一套手臂。 */}
+      {view.phase !== 'game_end' && <HandInView
+        danger={danger && view.me.alive}
         deckCount={view.deckCount}
         species={me?.species}
         releaseKey={pending?.seat === view.seat ? playKey : undefined}
         poses={poses}
-        back={characterBackTexture(me?.id)}
+        back={backSkin ?? characterBackTexture(me?.id)}
         cards={view.me.hand}
         selected={selected}
         interactive={view.phase === 'turn' && view.turnSeat === view.seat}
         onSelect={onSelect}
         dealKey={dealSignal}
         collectKey={collectHand}
-      />
+      />}
       <HandProbe cards={view.me.hand} poses={poses} />
       {ENABLE_SCENE_PROBE && <SceneProbe />}
-      <SelfGun active={selfShooting} died={!!reveal?.died} />
-    </>
+      <SelfGun species={me!.species} active={selfShooting} died={!!reveal?.died} />
+    </Equipped.Provider>
   );
 }

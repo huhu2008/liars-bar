@@ -1,97 +1,86 @@
+import { makeTriggerGrip } from './gunGrip';
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { sfx } from '../audio/sfx';
 import { Revolver } from './RevolverImg';
-import { SPEED } from '../store';
+import { aimBarrel, useShotMotion } from './shotMotion';
+import { reach } from './selectionGesture';
+import type { PlayingHand } from './OpponentCard';
+import type { ModelKey } from './models';
 
-/** 对手位演出按角色到玩家座位的方位构图，玩家转头时道具保持在同一侧。 */
-export function OpponentGun({
-  position,
-  height,
-  shooting,
-  died,
-  visible = true,
-}: {
-  /** 角色的世界坐标（脚底中点） */
-  position: [number, number, number];
-  /** 角色立绘高度，用来定位太阳穴 */
-  height: number;
-  /** 正在被罚（举枪动画开始） */
-  shooting: boolean;
-  /** 这一枪打死了 */
-  died: boolean;
-  visible?: boolean;
+// 枪宽、握点横向距离、握点高度差、朝身前的距离。单位与牌桌、骨架一致。
+const placement = {
+  fox: [.30,.39,-.16,.11], cat: [.245,.35,-.15,.085], boar: [.325,.46,-.23,.12],
+  mage: [.305,.385,-.15,.11], rogue: [.315,.395,-.15,.165], raven: [.29,.38,-.155,.11],
+} as const;
+
+/** 握把绑定现有掌心，枪管指向角色自身的眼侧。转动相机不再拖动对手的枪。 */
+export function OpponentGun({ position, height, shooting, died, hand, species, yaw }: {
+  position: [number,number,number]; height: number; shooting: boolean; died: boolean;
+  hand: PlayingHand; species: ModelKey; yaw: number;
 }) {
   const rig = useRef<THREE.Group>(null);
-  const flash = useRef<THREE.Mesh>(null);
-  const flashLight = useRef<THREE.PointLight>(null);
-  const start = useRef<number | null>(null);
-  const fired = useRef(false);
+  const [width,side,lower,front] = placement[species];
+  const motion = useShotMotion(shooting,died);
+  const fingers=useRef<ReturnType<typeof makeTriggerGrip> | null>(null);
+  const rest = useRef<{upper: THREE.Object3D; forearm: THREE.Object3D; a: THREE.Quaternion; b: THREE.Quaternion} | null>(null);
+  const sockets = useRef<{anchor: THREE.Object3D; left?: THREE.Object3D; right?: THREE.Object3D} | null>(null);
 
-  useEffect(() => {
-    start.current = shooting ? -1 : null;
-    fired.current = false;
-  }, [shooting]);
-
-  useFrame((state) => {
-    const g = rig.current;
-    if (!g) return;
-
-    // 用角色到摄像机的水平连线确定画面右侧；平移与局部倾角共享这一组轴。
-    const headY = position[1] + height * .74;
-    const facing = Math.atan2(state.camera.position.x - position[0], state.camera.position.z - position[2]);
-    const rightX = Math.cos(facing);
-    const rightZ = -Math.sin(facing);
-    g.rotation.order = 'YXZ';
-    g.rotation.y = facing;
-    const side = height * 0.155;   // 离头多远：按身高比例，个子高的角色自然偏多一点
-
-    if (start.current === null) {
-      // 收起状态：压到桌子下方，看不见
-      g.position.set(
-        position[0] + rightX * side,
-        position[1] - 0.4,
-        position[2] + rightZ * side,
-      );
-      g.rotation.z = 0.5;
-      if (flash.current) (flash.current.material as THREE.MeshBasicMaterial).opacity = 0;
-      if (flashLight.current) flashLight.current.intensity = 0;
-      return;
+  /** 撤销本帧旋转再让原动画更新，不累积骨骼偏移，退出和换座时也要复位。 */
+  function restore() {
+    fingers.current?.restore();
+    const bones = rest.current;
+    if (!bones) return;
+    bones.upper.quaternion.copy(bones.a);
+    bones.forearm.quaternion.copy(bones.b);
+    rest.current = null;
+  }
+  useFrame(restore,-2);
+  useLayoutEffect(() => restore, [species,shooting]);
+  useFrame(() => {
+    const gun = rig.current;
+    if (!gun) return;
+    const { weight, kick } = motion.current;
+    gun.userData.shotTime=motion.current.time;
+    gun.visible = shooting && weight > .003;
+    if (!gun.visible) return;
+    const sideSign = species === 'fox' ? 1 : -1;
+    const facing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw);
+    const aim = new THREE.Vector3(...position);
+    aim.y += height * .74;
+    const palm = hand.anchor;
+    if (palm && (sockets.current?.anchor !== palm || !sockets.current.left?.parent || !sockets.current.right?.parent)) {
+      const actor = gun.parent!;
+      fingers.current=palm.parent?makeTriggerGrip(palm.parent,species):null;
+      sockets.current = { anchor:palm, left:actor.getObjectByName('EyeSocketLeft'), right:actor.getObjectByName('EyeSocketRight') };
     }
-
-    if (start.current === -1) start.current = state.clock.elapsedTime;
-    // 与事件调度共用节奏倍率，让枪声和受击动画同步。
-    const el = (state.clock.elapsedTime - start.current) * SPEED;
-    const raise = Math.min(1, el / 0.55);
-    const eased = 1 - Math.pow(1 - raise, 3);
-    const recoil = el > 0.75 && el < 0.95 ? Math.sin(((el - 0.75) / 0.2) * Math.PI) : 0;
-    const drop = el > 1.45 ? Math.min(1, (el - 1.45) / 0.55) : 0;
-
-    const riseY = headY - (1 - eased) * height * 0.5 - drop * (died ? height * 0.35 : height * 0.25) + recoil * 0.05;
-    g.position.set(position[0] + rightX * side, riseY, position[2] + rightZ * side);
-
-    g.rotation.z = 0.5 * (1 - eased) + recoil * 0.22 + drop * 0.6;
-
-    const firing = el > 0.75 && el < 0.9;
-    if (el >= 0.75 && !fired.current) {
-      fired.current = true;
-      sfx(died ? 'gun-shot' : 'gun-empty');
+    const eyes = sockets.current;
+    if (eyes?.left && eyes.right && eyes.anchor === palm) {
+      // 眼眶用自定义矩阵关闭了 matrixAutoUpdate。头骨本帧刚更新，必须重新合成
+      // 两个眼眶的世界矩阵，否则 getWorldPosition 会读取上一帧的眼位。
+      eyes.left.matrixWorldNeedsUpdate = true;
+      eyes.right.matrixWorldNeedsUpdate = true;
+      eyes.left.getWorldPosition(aim);
+      aim.lerp(eyes.right.getWorldPosition(new THREE.Vector3()),.5);
     }
-    if (flash.current) {
-      const mat = flash.current.material as THREE.MeshBasicMaterial;
-      mat.opacity = firing ? 0.95 : 0;
-      flash.current.scale.setScalar(firing ? 1.0 + Math.random() * 0.25 : 0.001);
+    // 以两眼中点为参照，向后、向持枪侧稍移，让枪口停在脸的轮廓外。
+    aim.add(new THREE.Vector3(sideSign*.045,.008,-.055).applyQuaternion(facing));
+    const target = aim.clone().add(new THREE.Vector3(sideSign*(side-.045+.048*kick),lower+.03*kick,front).applyQuaternion(facing));
+    const forearm = species === 'fox' ? palm?.parent?.parent?.parent : palm?.parent?.parent;
+    const upper = forearm?.parent;
+    if (palm && upper && forearm) {
+      rest.current = {upper,forearm,a:upper.quaternion.clone(),b:forearm.quaternion.clone()};
+      reach(upper,forearm,palm,target,weight,sideSign,facing);
+      palm.getWorldPosition(gun.position);
+    } else {
+      gun.position.copy(target);
+      gun.position.y -= .48 * (1 - weight);
     }
-    if (flashLight.current) flashLight.current.intensity = firing ? 20 : 0;
-  });
-
-  if (!visible) return null;
-
-  return (
-    <group ref={rig} name="OpponentShotRig">
-      <Revolver flashRef={flash} scale={1.2} flip tilt={0.04} />
-      <pointLight ref={flashLight} position={[0, 0.18, 0]} intensity={0} distance={2.6} color="#ffb347" />
-    </group>
-  );
+    aimBarrel(gun,aim,width,-.95*(1-weight)+kick*.19);
+    gun.scale.setScalar(THREE.MathUtils.smoothstep(weight,0,.16));
+    if(palm) fingers.current?.close(gun,THREE.MathUtils.smoothstep(weight,.04,.57));
+  }, -.2);
+  return <group ref={rig} name="OpponentShotRig" visible={false}>
+    <Revolver width={width} motion={motion} />
+  </group>;
 }

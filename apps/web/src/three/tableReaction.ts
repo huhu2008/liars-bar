@@ -5,6 +5,7 @@ import type { ModelKey } from './models';
 
 export interface TableReaction {
   revealSeq: number;
+  challenger: number;
   caught: boolean;
   yaw: number;
 }
@@ -31,7 +32,7 @@ export function readTableReaction(view: Pick<PlayerView, 'phase' | 'round' | 'tu
       // 侧邻转向质疑者，正对面的座位自然看向桌心。
       const angle = (event.seat - seat) * 2 * Math.PI / view.seats.length;
       const yaw = Math.atan2(-Math.sin(angle), 1 - Math.cos(angle));
-      return { revealSeq, caught: punished === seat, yaw };
+      return { revealSeq, challenger: event.seat, caught: punished === seat, yaw };
     }
   }
   return null;
@@ -83,18 +84,19 @@ export function reactionAngles(species: ModelKey, cue: TableReaction, t: number,
 
 /** 从坐姿的实际肩、肘和指尖烘焙一个姿势，渲染时只混合两个局部四元数。 */
 export function makeReactionArm(model: THREE.Object3D, species: ModelKey, height: number) {
-  if (species === 'fox' || species === 'mage') return null;
-  // 动物用空爪扶帽或捶胸；浪人用右腕做收袖动作。
+  if (species === 'fox' || species === 'mage' || species === 'raven') return null;
+  // 乌鸦由身体控制器收爪，野猪捶胸；浪人用右腕做收袖动作。
   const human = species === 'rogue';
   const upper = model.getObjectByName(human ? 'arm_R' : 'upper_arm_L');
   const lower = model.getObjectByName(human ? 'tableForearm_R' : 'forearm_L');
   const head = model.getObjectByName('head');
   if (!upper || !lower || !head) return null;
-  const tip = new THREE.Object3D();
   const palm = model.getObjectByName('CardRelease');
-  if (!palm) return null;
-  // 两侧手臂镜像对应；复用右掌标定长度确定左掌在前臂上的位置。
-  tip.position.copy(palm.position);
+  const right = human ? lower : model.getObjectByName('forearm_R');
+  if (!palm || !right) return null;
+  // 握点挂在腕骨下，先换算到右前臂空间，保留肘到腕的整段长度，再镜像到左臂。
+  const tip = new THREE.Object3D();
+  right.worldToLocal(palm.getWorldPosition(tip.position));
   if (!human) tip.position.x *= -1;
   lower.add(tip);
   const shoulder = upper.getWorldPosition(new THREE.Vector3());
@@ -102,9 +104,9 @@ export function makeReactionArm(model: THREE.Object3D, species: ModelKey, height
   const tipRest = tip.getWorldPosition(new THREE.Vector3());
   const facing = model.getWorldQuaternion(new THREE.Quaternion());
   const offset = new THREE.Vector3();
-  if (species === 'raven' || species === 'cat') {
+  if (species === 'cat') {
     const top = new THREE.Box3().setFromObject(model, true).max.y;
-    goal.y = top - height * (species === 'raven' ? .27 : .19);
+    goal.y = top - height * .19;
     offset.set(.085, 0, .075);
   } else if (species === 'boar') {
     goal.y = shoulder.y - height * .055;
@@ -117,18 +119,24 @@ export function makeReactionArm(model: THREE.Object3D, species: ModelKey, height
   goal.add(offset.multiplyScalar(height).applyQuaternion(facing));
   const restUpper = upper.quaternion.clone(), restLower = lower.quaternion.clone();
   reach(upper, lower, tip, goal, 1, human ? -1 : 1, facing);
+  // 临时解算点不参与后续混合，避免在角色树中留下重复的挂点。
+  lower.remove(tip);
   const arm = {
-    upper, lower, tip, goalUpper: upper.quaternion.clone(), goalLower: lower.quaternion.clone(),
+    upper, lower, goalUpper: upper.quaternion.clone(), goalLower: lower.quaternion.clone(),
     restUpper, restLower, applied: false,
   };
   upper.quaternion.copy(restUpper); lower.quaternion.copy(restLower);
+  upper.updateMatrixWorld(true);
   return arm;
 }
 
 /** 双拍捶胸、扶帽停顿、拢袖快收分别使用不同的力度包络。 */
 export function reactionArmWeight(species: ModelKey, cue: TableReaction, t: number) {
+  // 收爪慢于低头，短暂停顿后用更长的时间放回原位。
+  if(species==='raven')return THREE.MathUtils.smootherstep(t,.03,.43)*(1-THREE.MathUtils.smootherstep(t,.49,1));
   if (species === 'boar') return (cue.caught ? .78 : 1) * (.72 * pulse(t, 0, .44) + pulse(t, .44, 1));
-  if (species === 'rogue') return pulse(t, .06, .79);
+  // 浪人手里仍有牌，只收小半程，避免牌扇扫过另一只手或压到膝盖。
+  if (species === 'rogue') return .24 * pulse(t, .06, .79);
   return THREE.MathUtils.smoothstep(t, .02, .32) * (1 - THREE.MathUtils.smoothstep(t, .61, .96));
 }
 

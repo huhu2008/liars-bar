@@ -1,3 +1,4 @@
+import { routeVoice } from './seatAudio';
 /**
  * 语音会话层：把「游戏节点」翻译成「谁说哪一句」。
  * - 默认走浏览器原生 speechSynthesis（零素材、离线可用）
@@ -6,9 +7,32 @@
  */
 
 import { clearGameTimeout, onGameVisibility, setGameTimeout, type GameTimer } from '../gameClock';
-import { holdAmbience, releaseAmbience } from './sfx';
+import { effectContext, holdAmbience, releaseAmbience } from './sfx';
+
+
 
 const RATE_BOOST = 1.1;
+let trackFps=0;
+let tracks:Record<string,string>|undefined;
+let pendingTracks:Promise<void>|undefined;
+/** 口型数据和首句音频并行下载，失败时保留语音并允许下一句重试。 */
+function loadTracks(){
+  return pendingTracks??=import('./speechFrames.json').then(m=>{trackFps=m.default.fps;tracks=m.default.tracks}).catch(()=>{pendingTracks=undefined});
+}
+// 实际播放的静音帧仍属于句内停顿，播放被阻断时则取消头肩重音。
+const closed = { interrupted:true, open: 0, round: 0, prepare: 0, emphasis: 0 };
+
+/** 每段录音只解码一次。使用文件名而非 URL 前缀，兼容子目录和离线包。 */
+function readTrack(src: string) {
+  const key = src.match(/(?:^|\/)([^/?#]+)\.mp3(?:[?#]|$)/)?.[1];
+  const encoded = key && tracks?.[key];
+  return key && encoded ? { species: key.split('_')[0], frames: atob(encoded) } : null;
+}
+
+/** 以实际媒体时间插值，不累加游戏帧时长，倍速和暂停不会引入漂移。 */
+export function sampleSpeech(species: string): typeof closed | null {
+  return voice.sampleSpeech(species);
+}
 
 /**
  * 音量层次：旁白只做「叙述」，压低一点让位；角色台词站在最前面。
@@ -54,10 +78,19 @@ class VoiceSession {
     text: string;
     sp: Speaker;
     src?: string;
-    hooks?: { onStart?: () => void; onEnd?: () => void };
+    hooks?: { seat?: number; onStart?: () => void; onEnd?: () => void };
     volume?: number;
   }[] = [];
   private audio: HTMLAudioElement | null = null;
+  private routedVoice?: MediaElementAudioSourceNode;
+
+  /** 结束、跳过与回退到系统语音时释放上句的音频图，不保留旧座位引用。 */
+  private releaseRoute() {
+    this.routedVoice?.disconnect();
+    this.routedVoice = undefined;
+  }
+  private track: ReturnType<typeof readTrack> = null;
+  private readonly mouth = { interrupted:false, open: 0, round: 0, prepare: 0, emphasis: 0 };
   private currentGain = 1;
   private utterance: SpeechSynthesisUtterance | null = null;
   private busy = false;
@@ -108,8 +141,39 @@ class VoiceSession {
     }
   }
 
+  /** 次要天赋台词遇到正在播放或已经排队的对白时主动让位。 */
+  get occupied(): boolean { return this.busy || this.queue.length > 0; }
+
   get supported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  }
+
+  /** 仅正在播放的角色可驱动口型。静音、缓冲或播放结束时闭嘴。 */
+  sampleSpeech(species: string) {
+    const el = this.audio;
+    if (!el || this.track?.species !== species) return null;
+    if (el.muted || !masterVolume || el.paused || el.ended || el.readyState < 2) return closed;
+    const frames = this.track.frames;
+    const cursor = el.currentTime * trackFps;
+    const index = Math.floor(cursor);
+    if (index >= frames.length) return closed;
+    const amount = cursor - index;
+    const a = frames.charCodeAt(index), b = frames.charCodeAt(index + 1) || 0;
+    this.mouth.open = ((a >> 4) * (1 - amount) + (b >> 4) * amount) / 15;
+    this.mouth.round = ((a & 15) * (1 - amount) + (b & 15) * amount) / 15;
+    // 预读约 40 毫秒的唇形，按声音强度衰减。静音帧没有频带信息，不能当作展唇。
+    const ahead = cursor + .04 * trackFps * el.playbackRate;
+    const next = Math.floor(ahead);
+    const mix = ahead - next;
+    const c = frames.charCodeAt(next) || 0, d = frames.charCodeAt(next + 1) || 0;
+    this.mouth.prepare = ((c & 15) / 15 - .36) * (c >> 4) / 15 * (1 - mix)
+      + ((d & 15) / 15 - .36) * (d >> 4) / 15 * mix;
+    // 头颈需要先蓄力。按实际播放速度提前 100 毫秒读音强，音轨末尾自然补零。
+    const cue = cursor + .10 * trackFps * el.playbackRate;
+    const frame = Math.floor(cue), fraction = cue - frame;
+    this.mouth.emphasis = ((frames.charCodeAt(frame) >> 4) * (1 - fraction)
+      + (frames.charCodeAt(frame + 1) >> 4) * fraction) / 15;
+    return this.mouth;
   }
 
   /** 更新当前配音元素，后续曲目在启动时读取同一个主音量。 */
@@ -130,7 +194,7 @@ class VoiceSession {
     text: string,
     speaker: Speaker,
     src: string | null,
-    hooks?: { onStart?: () => void; onEnd?: () => void },
+    hooks?: { seat?: number; onStart?: () => void; onEnd?: () => void },
     volume = 1,
   ): Promise<void> {
     const clean = sanitize(text);
@@ -151,6 +215,7 @@ class VoiceSession {
 
     return new Promise<void>((done) => {
       const wrapped = {
+        seat: hooks?.seat,
         onStart: hooks?.onStart,
         onEnd: () => {
           hooks?.onEnd?.();
@@ -188,6 +253,7 @@ class VoiceSession {
     if (this.audio) {
       this.audio.pause();
       this.audio.currentTime = 0;
+      this.releaseRoute();
       this.audio = null;
     }
     this.utterance = null;
@@ -222,13 +288,25 @@ class VoiceSession {
       this.busy = true;
       const el = new Audio(item.src);
       this.audio = el;
+      if (item.hooks?.seat) this.routedVoice = routeVoice(el, effectContext(), item.hooks.seat);
+      this.track = readTrack(item.src);
+      if(!tracks)void loadTracks().then(()=>{
+        // 加载过程中可能已经跳过或切换台词。
+        if(this.audio===el&&item.src)this.track=readTrack(item.src);
+      });
       el.volume = masterVolume * this.currentGain;
       // 轻微加速：台词更紧凑，1.1 倍对音色影响很小
       el.playbackRate = clamp(RATE_BOOST * this.speed, 0.8, 1.6);
-      item.hooks?.onStart?.();
+      // 浏览器可能先缓冲再开播。只在真正开始发声时通知座位，恢复播放不重复触发。
+      el.onplaying = () => {
+        if (this.audio !== el || el.paused) return;
+        el.onplaying = null;
+        item.hooks?.onStart?.();
+      };
       holdAmbience();
       const done = () => {
         if (this.audio !== el) return;
+        this.releaseRoute();
         releaseAmbience();
         this.currentHooks = null;
         item.hooks?.onEnd?.();
@@ -240,6 +318,7 @@ class VoiceSession {
       // 切后台引起的 play() 中断保留当前音轨；真正加载失败才交给 TTS。
       const fallback = () => {
         if (this.audio !== el) return;
+        this.releaseRoute();
         releaseAmbience();
         this.busy = false;
         this.audio = null;
@@ -284,7 +363,10 @@ class VoiceSession {
     this.busy = true;
     utter.onend = release;
     utter.onerror = release;
-    item.hooks?.onStart?.();
+    // 合成语音没有可读的媒体时钟，仍按浏览器的实际开始事件标记说话人。
+    utter.onstart = () => {
+      if (this.utterance === utter) item.hooks?.onStart?.();
+    };
     holdAmbience();
     // headless / 无语音包时 onend 可能永远不来，兜底放行
     this.watchdog = setGameTimeout(release, 900 + item.text.length * 220);

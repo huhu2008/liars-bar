@@ -1,0 +1,66 @@
+/* 高度预留给叫点区，让开盅时桌面和人物保持原位。 */
+.dice-room{position:relative;width:min(100%,600px);max-height:100%;overflow:auto;overscroll-behavior:contain;border:1px solid #936335;border-radius:18px;background:radial-gradient(ellipse at top,#412916,#1b1009 75%);padding:clamp(9px,2vw,17px);color:#f6d192;font-size:13px;box-shadow:0 18px 80px #000e,inset 0 0 0 4px #170e07}
+.dice-room header,.bid-amount{display:flex;align-items:center;gap:10px}
+.dice-room header{padding-bottom:8px}
+.dice-room h2{margin-right:auto;font-size:clamp(16px,3.2vw,20px);font-weight:700;letter-spacing:.1em;color:#ffe3b3}
+.dice-room header span{color:#d7b784;font-size:12px}
+.dice-room button{min-height:42px;min-width:40px;border:1px solid #946b37;border-radius:8px;padding:4px;touch-action:manipulation}
+.dice-room button:disabled{opacity:.45}
+.dice-room button[aria-pressed=true]{border-color:#ffe2a1;background:#bf803d77;box-shadow:0 0 10px #efae5955}
+.dice-help{position:absolute;z-index:5;top:55px;right:10px;left:10px;max-width:360px;margin-left:auto;padding:18px;background:#201309;border:1px solid #85572c;box-shadow:0 12px 36px #000b;border-radius:12px;line-height:1.9}
+.dice-help button{display:block;margin:12px 0 0 auto;padding-inline:14px}
+.dice-felt{height:clamp(306px,52dvh,462px);position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 50% 28%,#7d4727,#200e06 46%,#0c0704 65%) top/100% 30% no-repeat,radial-gradient(ellipse,#195045,#09231c);box-shadow:inset 0 0 24px #0009;border:1px solid #866439;border-radius:12px;text-align:center;font-size:clamp(11px,2.9vw,13px)}
+.dice-stage,.dice-opponents,.dice-opponents>div,.my-dice,.dice-row,.dice-claim,.dice-felt:after{position:absolute;inset:0}
+.dice-stage{pointer-events:none}
+.dice-felt:after{content:"";pointer-events:none;background:radial-gradient(ellipse at center,transparent 55%,#0c06043b 85%,#08050285 100%)}
+.dice-opponents,.dice-row,.my-dice,.dice-claim{pointer-events:none;z-index:1}
+.dice-opponents{display:grid;grid-template-columns:repeat(3,1fr)}
+.dice-opponents>div{position:relative}
+.dice-fallback{position:absolute;left:50%;top:2%;height:25%;max-width:95%;object-fit:contain;transform:translateX(-50%)}
+.dice-opponents b{position:absolute;top:28.5%;left:50%;transform:translate(-50%,-50%);width:95%;padding:3px 0;background:#190e07e8;color:#e4c499;white-space:nowrap;border-block:1px solid #815737;font-size:clamp(10px,2.8vw,13px);line-height:1.25}
+.dice-opponents .cup-active b{border-color:#ffd591;color:#fff0b9;box-shadow:0 0 15px #e9ac5388;background:#6e3919}
+.dice-opponents [data-lost=true] b{color:#f3bb9c;background:#610e08}
+.dice-opponents [data-out=true]{background:linear-gradient(#070503c4,#070503c4 31%,transparent 32%)}
+.dice-row{display:flex;gap:3px;align-items:center;justify-content:center;top:43.7%;bottom:auto;transform:translateY(-50%)}
+.dice-room[data-ready=true] .dice-row{opacity:0}
+.dice-claim{top:54%;bottom:25%;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.45;background:linear-gradient(90deg,transparent,#061b16b5 15% 85%,transparent);border-block:1px solid #eeb87240}
+.dice-claim small,.dice-claim p{color:#ffe8bd;text-shadow:0 1px 2px #0008}
+.dice-claim strong{font-family:serif;font-size:clamp(16px,2.3dvh,20px);color:#ffcf71}
+.my-dice .dice-row{top:84.9%;font-size:16px}
+.dice-room .cup-peek{position:absolute;z-index:2;top:85%;right:4%;transform:translateY(-50%);min-width:22%;background:#24160bed;color:#f6d7a1;font-size:14px;border-color:#ac894d}
+.cup-peek span{display:block;font-size:10px;opacity:.8}
+.dice-room footer{display:grid;align-items:center;text-align:center;min-height:152px;margin-top:6px}
+.dice-room fieldset{min-width:0}
+.dice-end p{margin-bottom:10px}
+.bid-amount{justify-content:center;gap:16px}
+.bid-amount button{font-size:19px}
+.bid-amount b{min-width:78px;font-variant-numeric:tabular-nums}
+.bid-faces{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin:7px 0 9px}
+.bid-faces button{display:grid;place-items:center;min-width:0;background:#10080366}
+.cup-die{display:inline-grid;grid-template:repeat(3,1fr)/repeat(3,1fr);place-items:center;background:linear-gradient(135deg,#fff7da,#d6b98a);border-radius:21%;box-shadow:inset 0 -2px 2px #6e4929,0 2px 4px #0007;width:2em;height:2em;padding:.25em}
+.dice-room[data-amber=true] .cup-die{background:linear-gradient(135deg,#ffffbb,#ffad26 50%,#b36909)}
+.cup-die i{width:75%;height:75%;border-radius:50%;background:#402213}
+.dice-room .cup-die[aria-label="未揭晓"]{display:inline-flex;align-items:center;justify-content:center;background:#392818;border:1px solid #ab814a}
+@media(orientation:landscape) and (max-height:560px) and (min-width:560px){
+ .dice-room{width:min(100%,1000px);display:grid;grid-template-columns:1.3fr 1fr;column-gap:10px;padding:7px}
+ .dice-room header{grid-column:1/-1;padding-bottom:5px}
+ .dice-room header button{min-height:32px}
+ .dice-felt{height:clamp(233px,calc(100dvh - 76px),418px)}
+ .dice-room footer{margin-top:0}
+ .bid-faces{grid-template-columns:repeat(3,1fr)}
+ .dice-opponents b{font-size:10px;padding:1px 0}
+ .dice-claim{font-size:11px;line-height:1.24}
+ .dice-claim strong{font-size:14px}
+ .dice-room .cup-peek{right:2%}
+}
+/* 低端设备解码期间同样能看到摇盅并继续游戏，隐藏点数只保留无障碍占位。 */
+.dice-room[data-ready=false] .dice-row[data-open=false]:has(.cup-die):before{content:'◆';position:absolute;display:grid;place-items:center;clip-path:polygon(14% 0,86% 0,100% 96%,90% 100%,10% 100%,0 96%);background:linear-gradient(90deg,#33170e,#a26133,#69331b,#381508);color:#ffcf73;border-block:5px solid #d4a055;width:50px;height:52px;z-index:2}
+.dice-room[data-ready=false] .dice-row[data-open=false] .cup-die{opacity:0}
+@media(prefers-reduced-motion:no-preference){
+ .dice-room[data-rolling=true] .dice-row:before{animation:cup-rattle .21s ease-in-out 4}
+}
+@keyframes cup-rattle{0%,100%{transform:translate(0,0)}25%{transform:translate(-9px,-12px) rotate(-11deg)}75%{transform:translate(10px,-8px) rotate(13deg)}}
+
+/* 让按钮的命中区覆盖实体骰盅；保留独立的可见文字和键盘焦点。 */
+.dice-room .cup-peek:before{content:'';position:absolute;right:102%;top:50%;width:204%;height:175%;transform:translateY(-50%)}
+.dice-room .cup-peek:focus-visible{outline:2px solid #ffe695;outline-offset:2px}
