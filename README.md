@@ -1,29 +1,28 @@
 # 骗子酒馆 · Liar's Bar
 
-一款「隐藏信息 + 心理博弈」的 3D 多人牌桌游戏。浏览器打开即玩，也可打包成 macOS / Android 应用。
-
-**核心循环**：每人 5 张牌，轮流声明自己出了几张某个点数，可以撒谎。被质疑就翻牌验证，出假牌的一方要拿起左轮对自己开一枪——空枪继续玩，实弹出局。
+一款第一人称 3D 单人游戏。和电脑酒客同桌，试着用一手假牌骗过下家，或在最关键的一轮拆穿对手。支持浏览器游玩，也可自行打包桌面应用和 Android APK。
 
 <p>
   <a href="https://huhu2008.github.io/liars-bar/"><strong>▶ 在线游玩</strong></a>
   ·
   <a href="#快速开始">本地运行</a>
   ·
-  <a href="#打包安装">下载安装包</a>
+  <a href="#打包安装">自行打包</a>
 </p>
 
-## 特性
+## 三种玩法
 
-- **真 3D 牌桌**：第一人称坐席，拖拽转头看旁边的客人，牌是真刚体（Rapier 物理），出牌会飞出去、落地、压成一堆
-- **六个角色**：狡狐、鸦先生、屠夫、小猫、老法师、浪人，各有独立的性格参数、看牌破绽和 15 个场景的台词
-- **494 条语音**：千问 TTS 生成，按场景区分语气——质疑时短促、记仇时阴沉、决斗时放慢，同一角色语速跨度 2~5 倍
-- **原声集**：游戏内可直接试听全部音效和台词，像一张 OST
-- **三端可跑**：Web（浏览器）/ macOS（Electron）/ Android（Capacitor）
-- **纯 TS 规则引擎**：与渲染完全解耦，96 个单测覆盖整场对局、双向结算、弹仓递增、视图不泄漏
+| 入口 | 怎么玩 |
+| --- | --- |
+| 骗子牌桌 | 选 2–4 人桌，调整电脑难度和行动时间。轮到你时，选择出牌或质疑上家。 |
+| 骗子骰子 | 一人对三位电脑酒客，每人起手三骰。轮流加叫，或开盅查验上一口叫价。 |
+| 地下酒馆 | 带五枚筹码连闯七桌，换牌、交易情报、完成密约。赢下一桌可选奖励，输掉一桌就从头再来。 |
+
+六位可选角色各有专属动作和对白。对局中可以拖动视角观察对手，回到首页可继续已保存的牌局。
 
 ## 快速开始
 
-需要 Node.js ≥ 20 和 pnpm。
+Web 开发需要 Node.js 20 或更高版本，项目使用 pnpm 9.15.9。
 
 ```bash
 git clone https://github.com/huhu2008/liars-bar.git
@@ -36,18 +35,18 @@ pnpm dev
 
 ## 玩法
 
-1. 选一个角色入座，桌上共 4 人
-2. 每轮开局指定一个点数，之后每人轮流打出 1~3 张牌，声明「我出的是这个点数」
-3. 可以撒谎，但下家可以点「质疑」
-4. 被质疑后翻牌验证：
-   - 出牌者说的是真话 → 质疑者受罚
-   - 出牌者撒谎 → 出牌者受罚
-5. 受罚者拿起左轮对自己开一枪，弹仓 6 格逐格递增：空枪继续，实弹出局
-6. 最后活着的人获胜
+### 骗子牌桌
 
-**牌组**：Q × 6 + K × 6 + A × 6 + 赖子 × 2 = 20 张，4 人各 5 张。赖子可以当任意点数。
+1. 每人起手 5 张。牌堆有 Q、K、A 各 6 张和 2 张赖子。每轮指定一个目标点数，赖子可以代替它。
+2. 轮到你时，背面朝上打出 1–3 张牌，声称它们都是目标点数。只要有一张既不是目标点数也不是赖子，这手就是假牌。
+3. 如果怀疑上家撒谎，可以质疑并翻开上家刚出的牌。查出假牌，出牌者受罚。全部符合声明，质疑者受罚。
+4. 受罚者扣动左轮扳机。六格弹仓起初有一发实弹，空枪后增加一发，高风险设置下增加两发。中弹出局，最后留下的人获胜。
 
-**每回合 30 秒**，超时自动托管。
+每次行动可设为 10、20 或 30 秒，超时由系统代为行动。
+
+### 骗子骰子
+
+叫价表示全桌至少有多少枚指定点数的骰子。比如上家叫「三个四」，你可以叫「三个五」或「四个二」，也可以直接质疑。所有点数都只算自身。开盅时如果四点骰子不足三枚，上家失去一枚骰子，否则你失去一枚。失去全部骰子就出局。
 
 ## 技术栈
 
@@ -56,7 +55,6 @@ pnpm dev
 | 规则引擎 | 纯 TypeScript，无运行时依赖 |
 | 前端 | React 19 + Vite 6 |
 | 3D 渲染 | three.js r187 + @react-three/fiber 9 + drei 10 |
-| 物理 | @dimforge/rapier |
 | 状态管理 | zustand |
 | 桌面打包 | Electron + electron-builder |
 | 移动打包 | Capacitor 7 |
@@ -68,10 +66,10 @@ pnpm dev
 liars-bar/
 ├─ packages/engine/          纯 TS 规则引擎
 │  ├─ src/reducer.ts         状态机：createGame / applyCommand
-│  ├─ src/view.ts            project()：裁剪对手手牌，只留张数
-│  └─ src/*.test.ts          96 个单测
+│  ├─ src/project.ts            project()：裁剪对手手牌，只留张数
+│  └─ test/*.spec.ts         Vitest 规则与对局测试
 ├─ apps/web/                 前端
-│  ├─ src/three/             3D 场景：牌桌、角色、物理、枪
+│  ├─ src/three/             3D 牌桌、角色和道具动画
 │  ├─ src/audio/             统一音频模块（音效 + 语音 + 原声集）
 │  ├─ src/components/        UI：选角页、设置、原声集、结算面板
 │  ├─ src/store.ts           zustand store + 事件链
@@ -81,7 +79,7 @@ liars-bar/
 └─ scripts/                  构建、排查、冒烟测试脚本
 ```
 
-**设计要点**：客户端只发意图，视图一律经过 `project()` 裁剪。接联机时把 `applyCommand` 搬到 Node 端即可，前端不用改。
+规则引擎在本地运行。`createGame()` 创建对局，`applyCommand()` 处理行动，`project()` 按座位生成玩家视图，隐藏其他人的手牌。当前没有在线匹配或联机房间。
 
 ## 开发命令
 
@@ -90,10 +88,10 @@ pnpm dev                 # 开发服务器
 pnpm build               # 生产构建
 pnpm test                # 引擎单测
 pnpm typecheck           # 类型检查
-pnpm desktop             # Electron 窗口运行
+pnpm desktop             # 先启动 pnpm dev，再在另一个终端打开 Electron
 ```
 
-排查脚本（都带浏览器自动化，输出 PASS/FAIL）：
+引擎测试目前有 21 个测试文件、165 项用例。以下检查可按需运行。前两个脚本需要先启动开发服务器，默认使用 macOS 下的 Google Chrome。
 
 ```bash
 node scripts/audit-all.mjs      # 全面排查：资源、六角色、完整对局、存档恢复
@@ -112,35 +110,26 @@ pnpm dist:mac
 pnpm dist:win
 pnpm dist:linux
 
-# Android APK
-npx cap sync android
-cd android && ./gradlew assembleRelease
+# Android 调试包，在仓库根目录执行
+pnpm build
+pnpm exec cap sync android
+cd android
+./gradlew assembleDebug
 ```
 
-macOS 首次打开会被 Gatekeeper 拦（无 Apple 开发者证书），需在「系统设置 → 隐私与安全性」点「仍要打开」。
+Android 构建需要 JDK 和 Android SDK。每次修改前端或素材后，先重新构建并同步，再运行 Gradle。调试包输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。发布包需另行配置签名。
 
 ## 音频说明
 
-语音由 [阿里云百炼 Qwen-Audio-TTS](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list) 生成，脚本在 `scripts/gen-vo-qwen.py`。
+仓库已包含角色对白、酒馆旁白、环境声和对局音效。本地游玩无需语音服务密钥。可在游戏内打开原声集试听。
+
+- `apps/web/public/vo-qwen/` 存放语音和清单。
+- `apps/web/public/assets/sfx/` 存放发牌、翻牌、空枪等音效及酒馆环境声。
+- `scripts/gen-vo-qwen.py` 用于重新合成基础台词。仅在需要重录时设置环境变量 `DASHSCOPE_API_KEY`。云端合成可能产生费用，`--force` 会覆盖已有录音。
 
 ```bash
-python3 scripts/gen-vo-qwen.py --only mage --force   # 重录某个角色
+python3 scripts/gen-vo-qwen.py --only mage --force
 ```
-
-需要 `.env.local` 里有 `DASHSCOPE_API_KEY`。
-
-音频分三层：
-- **音效**：11 个（发牌、翻牌、开枪、空枪、计时滴答…）
-- **环境音**：酒馆底噪，说话时自动压低
-- **角色语音**：494 条，按场景分包
-
-场景语气表在 `scripts/gen-vo-qwen.py` 的 `SCENE_MOOD`，改完重录即可。
-
-## 已知限制
-
-- **没有联机**：目前是本地对局 + AI 对手。`applyCommand` 已就绪，差传输层
-- **触屏未真机验证**：桌面用鼠标调过，手机上的点击区域可能偏小
-- **首次加载较慢**：模型和语音约 98MB，建议用宽带
 
 ## 许可证
 
